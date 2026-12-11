@@ -1,0 +1,79 @@
+// The keyed diff of src/client.js on a small stand-in for the DOM. Run with `node tests/morph.test.js`.
+'use strict';
+const assert = require('assert');
+const { morph } = require('../src/client.js');
+
+class Node {
+  constructor(name, attributes = {}, children = [], text = '') {
+    this.nodeType = name === '#text' ? 3 : 1;
+    this.nodeName = name;
+    this.nodeValue = text;
+    this.map = new Map(Object.entries(attributes));
+    this.childNodes = [];
+    this.parent = null;
+    this.moves = 0;
+    this.value = attributes.value || '';
+    for (const child of children) this.insertBefore(child, null);
+  }
+  get attributes() { return Array.from(this.map, ([name, value]) => ({ name, value })); }
+  get defaultValue() { return this.map.get('value') || ''; }
+  getAttribute(name) { return this.map.has(name) ? this.map.get(name) : null; }
+  hasAttribute(name) { return this.map.has(name); }
+  setAttribute(name, value) { this.map.set(name, value); }
+  removeAttribute(name) { this.map.delete(name); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get nextSibling() {
+    const siblings = this.parent ? this.parent.childNodes : [];
+    return siblings[siblings.indexOf(this) + 1] || null;
+  }
+  removeChild(child) {
+    this.childNodes.splice(this.childNodes.indexOf(child), 1);
+    child.parent = null;
+  }
+  insertBefore(child, before) {
+    if (child.parent) { child.parent.removeChild(child); child.moves += 1; }
+    const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    this.childNodes.splice(at, 0, child);
+    child.parent = this;
+  }
+}
+
+const text = value => new Node('#text', {}, [], value);
+const item = (key, label) => new Node('LI', { 'data-rx-key': key }, [text(label)]);
+const list = items => new Node('UL', {}, items);
+const labels = node => node.childNodes.map(child => child.firstChild.nodeValue);
+
+{
+  const live = list([item('1', 'one'), item('2', 'two'), item('3', 'three')]);
+  const [one, two, three] = live.childNodes;
+  morph(live, list([item('2', 'TWO'), item('3', 'three')]), 'click', null);
+  assert.deepStrictEqual(labels(live), ['TWO', 'three']);
+  assert.strictEqual(live.childNodes[0], two, 'a kept item keeps its node');
+  assert.strictEqual(two.moves + three.moves, 0, 'removing the first item moves nothing');
+  assert.strictEqual(one.parent, null);
+}
+{
+  const live = list([item('1', 'one'), item('2', 'two')]);
+  const [one, two] = live.childNodes;
+  morph(live, list([item('3', 'new'), item('2', 'two'), item('1', 'one')]), 'push', null);
+  assert.deepStrictEqual(labels(live), ['new', 'two', 'one']);
+  assert.strictEqual(live.childNodes[1], two);
+  assert.strictEqual(live.childNodes[2], one);
+}
+{
+  const input = value => new Node('INPUT', { name: 'q', value });
+  const form = child => new Node('FORM', {}, [child]);
+  let field = input('');
+  field.value = 'half typed';
+  morph(form(field), form(input('')), 'push', field);
+  assert.strictEqual(field.value, 'half typed', 'a push keeps what is being typed');
+  const live = form(field);
+  morph(live, form(input('')), 'submit', field);
+  assert.strictEqual(field.value, '', 'a submit takes what the server says');
+  field.value = 'newer';
+  morph(live, form(input('older')), 'change', field);
+  assert.strictEqual(field.value, 'newer', 'a change does not undo later typing');
+  morph(live, form(input('from the server')), 'push', null);
+  assert.strictEqual(field.value, 'from the server');
+}
+console.log('morph: keyed moves, removals and typed input ok');

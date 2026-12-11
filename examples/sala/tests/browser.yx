@@ -17,7 +17,7 @@ test "counter events are fragments and state is private per session" {
   let initial = testing.open(app, first, "/")
   assert(initial.body.contains("Count: 0"))
   assert(initial.body.contains("data-rx-click=\"increment\""))
-  assert(initial.body.contains("root.replaceChildren(template.content)"))
+  assert(initial.body.contains("function morph("))
   assert(testing.header(initial, "Set-Cookie").contains("HttpOnly"))
   assert(testing.header(initial, "Content-Security-Policy").contains("script-src 'nonce-"))
   let untouched = testing.open(app, second, "/")

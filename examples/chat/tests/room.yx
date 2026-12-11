@@ -1,0 +1,33 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import lounge
+
+fn client() -> server.TestClient<yarrow.App<lounge.Demo>> {
+  var app = lounge.application("local test session key, not a deployed secret").unwrap()
+  app.live_for(0)
+  return server.test_client(move app)
+}
+
+test "the forms check what is typed and messages reach the others" {
+  let site = client()
+  var ana = testing.browser()
+  var ben = testing.browser()
+  let first = testing.open(site, ana, "/")
+  assert(first.body.contains("data-rx-submit=\"join\""))
+  let _ = testing.open(site, ben, "/")
+  let short = testing.send(site, ana, "/", "change", "join:nick", "__rx_value=a")
+  assert(short.body.contains("Use 2 to 20 characters."))
+  let empty = testing.send(site, ana, "/", "submit", "join", "nick=")
+  assert(empty.body.contains("This field is required."))
+  assert(testing.send(site, ana, "/", "submit", "say", "message=early").status == 422)
+  let joined = testing.send(site, ana, "/", "submit", "join", "nick=Ana")
+  assert(joined.body.contains("You are Ana."))
+  let sent = testing.send(site, ana, "/", "submit", "say", "message=%3Cb%3Ehi%3C%2Fb%3E")
+  assert(sent.status == 200)
+  let stream = testing.listen(site, ben, "/")
+  assert(stream.body.contains("Ana: &lt;b&gt;hi&lt;/b&gt;"))
+  assert(!stream.body.contains("You are Ana."))
+  let left = testing.send(site, ana, "/", "click", "leave", "")
+  assert(left.body.contains("data-rx-submit=\"join\""))
+}

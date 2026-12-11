@@ -6,7 +6,7 @@ pub fn props(class_name: view String, style: view String) -> Props {
   return Props { class_name: class_name.clone(), style: style.clone() }
 }
 
-pub enum Kind { TextNode, Div, Paragraph, Heading, Button, Input, Form, Stack, Items, Item, Label, Link }
+pub enum Kind { TextNode, Div, Paragraph, Heading, Button, Input, Password, Select, Option, Form, Stack, Items, Item, Label, Link }
 
 pub struct Node {
   kind: Kind,
@@ -15,6 +15,8 @@ pub struct Node {
   event: String,
   settings: Props,
   children: List<Node>,
+  /// what identifies the node among its siblings when the page is updated
+  key: String,
 }
 
 fn node(kind: Kind, value: view String, name: view String, event: view String) -> Node {
@@ -24,7 +26,8 @@ fn node(kind: Kind, value: view String, name: view String, event: view String) -
     name: name.clone(),
     event: event.clone(),
     settings: props("", ""),
-    children: List<Node>.new()
+    children: List<Node>.new(),
+    key: String.new()
   }
 }
 
@@ -64,8 +67,40 @@ pub fn field(caption: view String, name: view String, value: view String, on_cha
   return move group
 }
 
+/// Like `input`, hidden while typed and never sent back to the browser.
+pub fn password(name: view String, on_change: view String) -> Node {
+  return node(Kind.Password, "", name, on_change)
+}
+
+/// A list of choices; `selected` is the value of the one shown.
+pub fn select(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> Node {
+  var out = node(Kind.Select, "", name, on_change)
+  for i in 0..choices.len() {
+    var choice = node(Kind.Option, choices.at(i), "", "")
+    if choices.at(i).eq(selected) { choice.name = String.from("selected") }
+    out.children.push(move choice)
+  }
+  return move out
+}
+
+/// `tree` with every action in it addressed to `key`: what `yarrow.mount` does with a component.
+pub fn scoped(key: view String, tree: Node) -> Node {
+  var out = move tree
+  if !out.event.is_empty() { out.event = "{key}/{out.event}" }
+  var inside = List<Node>.new()
+  while out.children.len() > 0 {
+    let child = out.children.remove(0)
+    inside.push(scoped(key, move child))
+  }
+  out.children = move inside
+  return move out
+}
+
 impl Node {
   fn append(mut self, child: Node) { self.children.push(move child) }
+
+  /// Give the items of a list that can change a key each, so the browser keeps their elements when they move.
+  fn keyed(mut self, key: view String) { self.key = key.clone() }
 
   fn styled(mut self, settings: Props) { self.settings = move settings }
 }
@@ -87,6 +122,9 @@ fn tag(kind: Kind) -> String {
     Kind.Heading => { return String.from("h1") }
     Kind.Button => { return String.from("button") }
     Kind.Input => { return String.from("input") }
+    Kind.Password => { return String.from("input") }
+    Kind.Select => { return String.from("select") }
+    Kind.Option => { return String.from("option") }
     Kind.Form => { return String.from("form") }
     Kind.Stack => { return String.from("div") }
     Kind.Items => { return String.from("ul") }
@@ -106,6 +144,7 @@ fn write_node(out: mut String, n: view Node, depth: Int) {
     if n.settings.class_name.is_empty() { attr(out, "class", "rx-stack") } else { attr(out, "class", "rx-stack {n.settings.class_name}") }
   } else if !n.settings.class_name.is_empty() { attr(out, "class", n.settings.class_name) }
   if !n.settings.style.is_empty() { attr(out, "style", n.settings.style) }
+  if !n.key.is_empty() { attr(out, "data-rx-key", n.key) }
   if n.kind == Kind.Link && local_path(n.name) { attr(out, "href", n.name) }
   if n.kind == Kind.Button {
     if n.event.is_empty() { attr(out, "type", "submit") } else {
@@ -121,6 +160,21 @@ fn write_node(out: mut String, n: view Node, depth: Int) {
     if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
     out.push_str(">")
     return
+  }
+  if n.kind == Kind.Password {
+    attr(out, "type", "password")
+    attr(out, "name", n.name)
+    if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
+    out.push_str(">")
+    return
+  }
+  if n.kind == Kind.Select {
+    attr(out, "name", n.name)
+    if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
+  }
+  if n.kind == Kind.Option {
+    attr(out, "value", n.value)
+    if !n.name.is_empty() { attr(out, "selected", "selected") }
   }
   if n.kind == Kind.Form { attr(out, "method", "post"); attr(out, "data-rx-submit", n.event) }
   out.push_str(">")

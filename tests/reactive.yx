@@ -1,0 +1,92 @@
+import yarrow
+import forms
+import ui
+import std.text
+
+struct Toggle { on: Bool }
+
+impl yarrow.Component for Toggle {
+  fn render(view self) -> ui.Node {
+    let label = if self.on { "On" } else { "Off" }
+    return ui.button(label, "flip", "")
+  }
+
+  fn handle(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.action.eq("flip") { return Err("unknown action") }
+    self.on = !self.on
+    return Ok(true)
+  }
+}
+
+fn event(kind: view String, action: view String, value: view String) -> yarrow.Event {
+  return yarrow.Event { kind: kind.clone(), action: action.clone(), value: value.clone(), fields: List<(String, String)>.new() }
+}
+
+test "a mounted component gets only its own actions, under its own names" {
+  var first = Toggle { on: false }
+  var second = Toggle { on: false }
+  let html = ui.render(yarrow.mount("second", second))
+  assert(text.contains(html, "data-rx-key=\"second\""))
+  assert(text.contains(html, "data-rx-click=\"second/flip\""))
+  let click = event("click", "second/flip", "")
+  assert(yarrow.deliver("first", first, click).is_none())
+  assert(yarrow.deliver("second", second, click).is_some())
+  assert(!first.on)
+  assert(second.on)
+}
+
+fn password_form() -> forms.Form {
+  var form = forms.form("account")
+  form.add(forms.text("age", "Age").rule(forms.Rule.Range(18, 99)))
+  form.add(forms.password("secret", "Password").rule(forms.Rule.Required).rule(forms.Rule.Length(8, 64)))
+  form.add(forms.password("again", "Repeat").rule(forms.Rule.SameAs("secret")))
+  var plans = List<String>.new()
+  plans.push(String.from("free"))
+  plans.push(String.from("paid"))
+  form.add(forms.select("plan", "Plan", move plans))
+  form.add(forms.text("email", "Email").rule(forms.Rule.Email))
+  return move form
+}
+
+fn submit(age: view String, secret: view String, again: view String, plan: view String, email: view String) -> yarrow.Event {
+  var out = event("submit", "account", "")
+  out.fields.push((String.from("age"), age.clone()))
+  out.fields.push((String.from("secret"), secret.clone()))
+  out.fields.push((String.from("again"), again.clone()))
+  out.fields.push((String.from("plan"), plan.clone()))
+  out.fields.push((String.from("email"), email.clone()))
+  return move out
+}
+
+test "rules are checked on change and on submit, and passwords are not sent back" {
+  var form = password_form()
+  let young = event("change", "account:age", "7")
+  let _ = form.handle(young)
+  let problem = form.error("age")
+  assert(problem.eq("Enter a number from 18 to 99."))
+  let bad = submit("30", "hunter2hunter2", "different", "stolen", "nobody")
+  match form.handle(bad) {
+    Invalid => {}
+    _ => { assert(false) }
+  }
+  let html = ui.render(form.render("Save"))
+  assert(!text.contains(html, "hunter2"))
+  assert(text.contains(html, "The two do not match."))
+  assert(text.contains(html, "Choose one of the list."))
+  assert(text.contains(html, "Enter an email address."))
+  let good = submit("30", "hunter2hunter2", "hunter2hunter2", "paid", "a@b.example")
+  match form.handle(good) {
+    Valid => {}
+    _ => { assert(false) }
+  }
+  let plan = form.value("plan")
+  assert(plan.eq("paid"))
+  form.reset()
+  let reset = form.value("plan")
+  assert(reset.eq("free"))
+  let other = event("click", "elsewhere", "")
+  match form.handle(other) {
+    Ignored => {}
+    _ => { assert(false) }
+  }
+}

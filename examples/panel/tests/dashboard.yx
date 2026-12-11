@@ -1,0 +1,53 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import monitor
+
+fn client() -> server.TestClient<yarrow.App<monitor.Demo>> {
+  var app = monitor.application("local test session key, not a deployed secret").unwrap()
+  app.live_for(0)
+  return server.test_client(move app)
+}
+
+test "readings reach the page and the stream" {
+  var app = monitor.application("local test session key, not a deployed secret").unwrap()
+  app.live_for(0)
+  let hub = app.hub()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let before = testing.open(site, visitor, "/")
+  assert(before.body.contains("Waiting for the first reading."))
+  monitor.sample(hub, 0)
+  let stream = testing.listen(site, visitor, "/")
+  assert(stream.body.contains("event: render"))
+  assert(stream.body.contains("search: 126 ms"))
+  assert(stream.body.contains("data-rx-key=\"database\""))
+}
+
+test "each card keeps its own state, and pause freezes only this visitor" {
+  var app = monitor.application("local test session key, not a deployed secret").unwrap()
+  app.live_for(0)
+  let hub = app.hub()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  var other = testing.browser()
+  monitor.sample(hub, 0)
+  let _ = testing.open(site, visitor, "/")
+  let _ = testing.open(site, other, "/")
+  let opened = testing.send(site, visitor, "/", "click", "api/flip", "")
+  assert(opened.status == 200)
+  assert(opened.body.contains("Hide history"))
+  assert(opened.body.contains("tick 0: 20 ms"))
+  let paused = testing.send(site, visitor, "/", "click", "pause/pause", "__rx_value=0")
+  assert(paused.body.contains("Resume"))
+  monitor.sample(hub, 1)
+  let frozen = testing.open(site, visitor, "/")
+  assert(!frozen.body.contains("tick 1:"))
+  assert(frozen.body.contains("Hide history"))
+  let following = testing.open(site, other, "/")
+  assert(following.body.contains("api: 57 ms"))
+  assert(!following.body.contains("Hide history"))
+  let resumed = testing.send(site, visitor, "/", "click", "pause/resume", "")
+  assert(resumed.body.contains("tick 1: 57 ms"))
+  assert(testing.send(site, visitor, "/", "click", "nothing", "").status == 422)
+}

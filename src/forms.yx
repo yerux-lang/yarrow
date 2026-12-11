@@ -1,0 +1,210 @@
+// Reactive forms: fields with rules, checked as the visitor leaves each one and again on submit. The form is a
+// field of your state; give it the events of its page (or mount it as a component).
+//
+//   var form = forms.form("signup")
+//   form.add(forms.text("email", "Email").rule(forms.Rule.Required).rule(forms.Rule.Email))
+//   ...
+//   screen.append(form.render("Sign up"))
+//   match self.signup.handle(event) { forms.Outcome.Valid => { .. self.signup.value("email") .. } _ => {} }
+import ui
+import yarrow
+
+pub enum Rule {
+  Required,
+  /// the shortest and longest length in bytes
+  Length(Int, Int),
+  Email,
+  /// a whole number in this range
+  Range(Int, Int),
+  /// equal to the field of that name
+  SameAs(String),
+}
+
+pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule> }
+
+pub struct Form { action: String, fields: List<Field> }
+
+derive Clone for Rule
+derive Clone for Field
+derive Clone for Form
+
+/// What an event did to a form.
+pub enum Outcome {
+  /// not for this form
+  Ignored,
+  /// a field changed (and shows its error, if it has one)
+  Changed,
+  /// submitted with errors
+  Invalid,
+  /// submitted and every rule holds: read the values
+  Valid,
+}
+
+fn blank(name: view String, label: view String) -> Field {
+  return Field { name: name.clone(), label: label.clone(), value: String.new(), error: String.new(), secret: false, choices: List<String>.new(), rules: List<Rule>.new() }
+}
+
+pub fn text(name: view String, label: view String) -> Field { return blank(name, label) }
+
+pub fn password(name: view String, label: view String) -> Field {
+  var out = blank(name, label)
+  out.secret = true
+  return move out
+}
+
+/// A choice of one of `choices`; the first is chosen to begin with, and nothing else is accepted.
+pub fn select(name: view String, label: view String, choices: List<String>) -> Field {
+  var out = blank(name, label)
+  if choices.len() > 0 { out.value = choices.at(0).clone() }
+  out.choices = move choices
+  return move out
+}
+
+pub fn form(action: view String) -> Form { return Form { action: action.clone(), fields: List<Field>.new() } }
+
+impl Field {
+  fn rule(self, rule: Rule) -> Field {
+    var out = move self
+    out.rules.push(move rule)
+    return move out
+  }
+}
+
+const LONGEST: Int = 1000
+
+fn email_like(value: view String) -> Bool {
+  let at = value.find("@")
+  return at > 0 && at < value.len() - 1 && value.find(" ") < 0
+}
+
+impl Form {
+  fn add(mut self, field: Field) { self.fields.push(move field) }
+
+  fn index(view self, name: view String) -> Int {
+    for i in 0..self.fields.len() {
+      if self.fields.at(i).name.eq(name) { return i }
+    }
+    return -1
+  }
+
+  /// What the field holds, "" when there is no such field.
+  fn value(view self, name: view String) -> String {
+    let at = self.index(name)
+    if at < 0 { return String.new() }
+    return self.fields.at(at).value.clone()
+  }
+
+  fn error(view self, name: view String) -> String {
+    let at = self.index(name)
+    if at < 0 { return String.new() }
+    return self.fields.at(at).error.clone()
+  }
+
+  /// Marks a field with a problem of your own (a name already taken, say).
+  fn refuse(mut self, name: view String, problem: view String) {
+    let at = self.index(name)
+    if at >= 0 { self.fields[at].error = problem.clone() }
+  }
+
+  /// Empties every field (a select goes back to its first choice).
+  fn reset(mut self) {
+    for i in 0..self.fields.len() {
+      var value = String.new()
+      if self.fields.at(i).choices.len() > 0 { value = self.fields.at(i).choices.at(0).clone() }
+      self.fields[i].value = move value
+      self.fields[i].error = String.new()
+    }
+  }
+
+  // what is wrong with field `i`, "" when nothing; the rules after the first broken one are not tried
+  fn problem(view self, i: Int) -> String {
+    let value = self.fields.at(i).value.clone()
+    if value.len() > LONGEST { return String.from("This is too long.") }
+    if self.fields.at(i).choices.len() > 0 && !self.fields.at(i).choices.contains(value) { return String.from("Choose one of the list.") }
+    let empty = value.trim().is_empty()
+    for r in 0..self.fields.at(i).rules.len() {
+      match self.fields.at(i).rules.at(r) {
+        Required => { if empty { return String.from("This field is required.") } }
+        Length(least, most) => {
+          if !empty && (value.len() < least || value.len() > most) { return String.from("Use {least} to {most} characters.") }
+        }
+        Email => { if !empty && !email_like(value) { return String.from("Enter an email address.") } }
+        Range(low, high) => {
+          var n = 0
+          if !empty && (!value.parse_int(n) || n < low || n > high) { return String.from("Enter a number from {low} to {high}.") }
+        }
+        SameAs(other) => {
+          let wanted = self.value(other)
+          if !value.eq(wanted) { return String.from("The two do not match.") }
+        }
+      }
+    }
+    return String.new()
+  }
+
+  fn set(mut self, i: Int, value: view String) {
+    var kept = value.clone()
+    if kept.len() > LONGEST + 1 { kept = String.from("{kept.len()} bytes were sent") }
+    self.fields[i].value = move kept
+  }
+
+  /// Takes the events of this form: the change of one of its fields, or its submission.
+  fn handle(mut self, event: view yarrow.Event) -> Outcome {
+    if event.kind.eq("change") {
+      let prefix = "{self.action}:"
+      if !event.action.starts_with(prefix) { return Outcome.Ignored }
+      let name = event.action.slice(prefix.len(), event.action.len())
+      let at = self.index(name)
+      if at < 0 { return Outcome.Ignored }
+      self.set(at, event.value)
+      let problem = self.problem(at)
+      self.fields[at].error = move problem
+      return Outcome.Changed
+    }
+    if !event.kind.eq("submit") || !event.action.eq(self.action) { return Outcome.Ignored }
+    for i in 0..self.fields.len() {
+      match event.field(self.fields.at(i).name) {
+        Some(sent) => { self.set(i, sent) }
+        None => { self.set(i, "") }
+      }
+    }
+    var valid = true
+    for i in 0..self.fields.len() {
+      let problem = self.problem(i)
+      if !problem.is_empty() { valid = false }
+      self.fields[i].error = move problem
+    }
+    if valid { return Outcome.Valid }
+    return Outcome.Invalid
+  }
+
+  /// The form with its labels, the error of each field and a submit button.
+  fn render(view self, submit: view String) -> ui.Node {
+    var out = ui.form(self.action)
+    out.keyed(self.action)
+    for i in 0..self.fields.len() {
+      let name = self.fields.at(i).name.clone()
+      let changes = "{self.action}:{name}"
+      var group = ui.label(self.fields.at(i).label)
+      group.keyed(name)
+      if self.fields.at(i).secret {
+        group.append(ui.password(name, changes))
+      } else if self.fields.at(i).choices.len() > 0 {
+        group.append(ui.select(name, self.fields.at(i).choices, self.fields.at(i).value, changes))
+      } else {
+        group.append(ui.input(name, self.fields.at(i).value, changes))
+      }
+      out.append(move group)
+      if !self.fields.at(i).error.is_empty() {
+        var problem = ui.paragraph(self.fields.at(i).error)
+        problem.styled(ui.props("rx-error", ""))
+        problem.keyed("{name}-error")
+        out.append(move problem)
+      }
+    }
+    var button = ui.button(submit, "", "")
+    button.keyed("submit")
+    out.append(move button)
+    return move out
+  }
+}

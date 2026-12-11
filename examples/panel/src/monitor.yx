@@ -1,0 +1,193 @@
+// A live dashboard: a thread publishes readings, every browser redraws them as they arrive. The cards are
+// components with their own state, in a list that reorders itself (slowest first) without losing that state.
+import yarrow
+import yarrow.ui
+
+/// The state of one card: whether this visitor opened it.
+pub struct Card { name: String, open: Bool }
+
+derive Clone for Card
+
+/// Freezes what this visitor sees; -1 follows the live readings.
+pub struct Pause { until: Int }
+
+derive Clone for Pause
+
+pub struct Demo { cards: List<Card>, pause: Pause }
+
+derive Clone for Demo
+
+struct Reading { tick: Int, service: String, millis: Int }
+
+derive Clone for Reading
+
+const SHOWN: Int = 8
+
+impl yarrow.Component for Card {
+  fn render(view self) -> ui.Node {
+    let label = if self.open { "Hide history" } else { "Show history" }
+    return ui.button(label, "flip", "")
+  }
+
+  fn handle(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.action.eq("flip") { return Err("unknown action") }
+    self.open = !self.open
+    return Ok(true)
+  }
+}
+
+impl yarrow.Component for Pause {
+  fn render(view self) -> ui.Node {
+    if self.until < 0 { return ui.button("Pause", "pause", "") }
+    return ui.button("Resume", "resume", "")
+  }
+
+  // the button of a paused page carries no tick; the one of a running page is given it by `controls`
+  fn handle(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("resume") { self.until = -1; return Ok(true) }
+    var tick = 0
+    if !event.action.eq("pause") || !event.value.parse_int(tick) || tick < 0 { return Err("unknown action") }
+    self.until = tick
+    return Ok(true)
+  }
+}
+
+fn services() -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("api"))
+  out.push(String.from("database"))
+  out.push(String.from("search"))
+  return move out
+}
+
+fn initial() -> Demo {
+  var cards = List<Card>.new()
+  let names = services()
+  for i in 0..names.len() { cards.push(Card { name: names.at(i).clone(), open: false }) }
+  return Demo { cards: move cards, pause: Pause { until: -1 } }
+}
+
+/// One round of readings, a line per service: `tick service millis`. Made up, but the same on every run.
+pub fn sample(hub: view yarrow.Hub, tick: Int) {
+  let names = services()
+  for i in 0..names.len() {
+    let millis = 20 + (tick * (37 + 24 * i) + 53 * i) % 180
+    hub.publish("/", "{tick} {names.at(i)} {millis}")
+  }
+}
+
+fn parse(line: view String) -> Option<Reading> {
+  let first = line.find(" ")
+  if first < 0 { return None }
+  let rest = line.slice(first + 1, line.len())
+  let second = rest.find(" ")
+  if second < 0 { return None }
+  var tick = 0
+  var millis = 0
+  if !line.slice(0, first).parse_int(tick) || !rest.slice(second + 1, rest.len()).parse_int(millis) { return None }
+  return Some(Reading { tick: tick, service: rest.slice(0, second), millis: millis })
+}
+
+fn readings(lines: view List<String>, until: Int) -> List<Reading> {
+  var out = List<Reading>.new()
+  for i in 0..lines.len() {
+    match parse(lines.at(i)) {
+      Some(reading) => { if until < 0 || reading.tick <= until { out.push(move reading) } }
+      None => {}
+    }
+  }
+  return move out
+}
+
+fn last(seen: view List<Reading>, service: view String) -> Int {
+  var millis = 0
+  for i in 0..seen.len() {
+    if seen.at(i).service.eq(service) { millis = seen.at(i).millis }
+  }
+  return millis
+}
+
+fn bar(millis: Int) -> ui.Node {
+  var fill = ui.div()
+  let color = if millis > 150 { "#a11432" } else { "#2d6a4f" }
+  fill.styled(ui.props("", "height:.6rem;width:{millis / 2}%;background:{color}"))
+  return move fill
+}
+
+fn history(seen: view List<Reading>, service: view String) -> ui.Node {
+  var list = ui.items()
+  list.keyed("history")
+  var count = 0
+  for back in 0..seen.len() {
+    let reading = seen.at(seen.len() - 1 - back)
+    if !reading.service.eq(service) { continue }
+    var row = ui.item()
+    row.keyed("{reading.tick}")
+    row.append(ui.text("tick {reading.tick}: {reading.millis} ms"))
+    list.append(move row)
+    count = count + 1
+    if count == SHOWN { break }
+  }
+  return move list
+}
+
+fn dashboard(state: view Demo, lines: view List<String>) -> ui.Node {
+  let seen = readings(lines, state.pause.until)
+  var screen = ui.stack()
+  screen.append(ui.heading("Service latency"))
+  var control = yarrow.mount("pause", state.pause)
+  if state.pause.until < 0 && seen.len() > 0 {
+    // the running button says which reading the visitor saw last
+    control = ui.button("Pause", "pause/pause", "{seen.at(seen.len() - 1).tick}")
+    control.keyed("pause")
+  }
+  screen.append(move control)
+  if seen.is_empty() { screen.append(ui.paragraph("Waiting for the first reading.")) }
+  // slowest first: the cards move, and the browser keeps each one's element
+  var order = List<Int>.new()
+  for i in 0..state.cards.len() {
+    let millis = last(seen, state.cards.at(i).name)
+    var at = 0
+    while at < order.len() && last(seen, state.cards.at(order.at(at)).name) >= millis { at = at + 1 }
+    order.insert(at, i)
+  }
+  var cards = ui.stack()
+  cards.keyed("cards")
+  for i in 0..order.len() {
+    let index = order.at(i)
+    let name = state.cards.at(index).name.clone()
+    let millis = last(seen, name)
+    var card = ui.div()
+    card.keyed(name)
+    card.append(ui.paragraph("{name}: {millis} ms"))
+    card.append(bar(millis))
+    card.append(yarrow.mount(name, state.cards.at(index)))
+    if state.cards.at(index).open { card.append(history(seen, name)) }
+    cards.append(move card)
+  }
+  screen.append(move cards)
+  return move screen
+}
+
+impl yarrow.State for Demo {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    match yarrow.deliver("pause", self.pause, event) {
+      Some(done) => { return done }
+      None => {}
+    }
+    for i in 0..self.cards.len() {
+      let name = self.cards.at(i).name.clone()
+      match yarrow.deliver(name, self.cards[i], event) {
+        Some(done) => { return done }
+        None => {}
+      }
+    }
+    return Err("unknown action")
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<Demo>, String> {
+  var routes = yarrow.pages < Demo > ()
+  let _ = routes.live("/", "Service latency", dashboard)?
+  return yarrow.app(move routes, initial, secret)
+}

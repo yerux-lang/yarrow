@@ -1,0 +1,110 @@
+// A chat over server-sent events: reactive forms with rules, and a keyed list of messages, so that a new one
+// does not touch the ones already shown nor what you are typing.
+import yarrow
+import yarrow.forms
+import yarrow.ui
+import std.crypto
+
+pub struct Demo {
+  nick: String,
+  join: forms.Form,
+  say: forms.Form,
+  /// the line to tell everyone, set by the event that is being committed
+  outbox: String,
+}
+
+derive Clone for Demo
+
+fn initial() -> Demo {
+  var join = forms.form("join")
+  join.add(forms.text("nick", "Your name ").rule(forms.Rule.Required).rule(forms.Rule.Length(2, 20)))
+  var say = forms.form("say")
+  say.add(forms.text("message", "Message ").rule(forms.Rule.Required).rule(forms.Rule.Length(1, 300)))
+  return Demo { nick: String.new(), join: move join, say: move say, outbox: String.new() }
+}
+
+// a line is `id TAB nick TAB message`; tabs typed by someone become spaces
+fn clean(value: view String) -> String { return value.replace("\t", " ").trim() }
+
+fn messages(lines: view List<String>) -> ui.Node {
+  var list = ui.items()
+  list.keyed("messages")
+  for i in 0..lines.len() {
+    let line = lines.at(i).clone()
+    let first = line.find("\t")
+    if first < 0 { continue }
+    let rest = line.slice(first + 1, line.len())
+    let second = rest.find("\t")
+    if second < 0 { continue }
+    var row = ui.item()
+    row.keyed(line.slice(0, first))
+    row.append(ui.text("{rest.slice(0, second)}: {rest.slice(second + 1, rest.len())}"))
+    list.append(move row)
+  }
+  return move list
+}
+
+fn room(state: view Demo, lines: view List<String>) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Lounge"))
+  var list = messages(lines)
+  screen.append(move list)
+  if state.nick.is_empty() {
+    screen.append(state.join.render("Join"))
+    return move screen
+  }
+  var who = ui.paragraph("You are {state.nick}.")
+  who.keyed("who")
+  screen.append(move who)
+  screen.append(state.say.render("Send"))
+  var leave = ui.button("Leave", "leave", "")
+  leave.keyed("leave")
+  screen.append(move leave)
+  return move screen
+}
+
+impl yarrow.State for Demo {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.outbox = String.new()
+    if event.kind.eq("click") && event.action.eq("leave") {
+      self.nick = String.new()
+      self.say.reset()
+      return Ok(true)
+    }
+    match self.join.handle(event) {
+      Ignored => {}
+      Valid => {
+        let nick = clean(self.join.value("nick"))
+        if nick.len() < 2 { self.join.refuse("nick", "Use 2 to 20 characters.") } else { self.nick = move nick }
+        return Ok(true)
+      }
+      _ => { return Ok(true) }
+    }
+    match self.say.handle(event) {
+      Ignored => { return Err("unknown action") }
+      Valid => {
+        if self.nick.is_empty() { return Err("join first") }
+        let id = match crypto.random_hex(8) {
+          Ok(value) => { move value }
+          Err(_) => { return Err("could not send") }
+        }
+        let typed = self.say.value("message")
+        self.outbox = "{id}\t{self.nick}\t{clean(typed)}"
+        self.say.reset()
+        return Ok(true)
+      }
+      _ => { return Ok(true) }
+    }
+  }
+
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if self.outbox.is_empty() { return None }
+    return Some(self.outbox.clone())
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<Demo>, String> {
+  var routes = yarrow.pages < Demo > ()
+  let _ = routes.live("/", "Lounge", room)?
+  return yarrow.app(move routes, initial, secret)
+}
