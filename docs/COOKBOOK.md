@@ -1,0 +1,291 @@
+# Cookbook
+
+Each recipe is a whole program with its test: copy it into `src/main.yx` of the project made in
+[getting started](GETTING_STARTED.md) and run `yerux test src`. `check.sh` runs them all.
+
+- [A page per thing: path parameters](#a-page-per-thing-path-parameters)
+- [A component of your own](#a-component-of-your-own)
+- [What visitors share, pushed live](#what-visitors-share-pushed-live)
+- [Signing in and a guarded page](#signing-in-and-a-guarded-page)
+- [Uploading a file](#uploading-a-file)
+
+For WebSocket instead of server-sent events, see [WEBSOCKET.md](WEBSOCKET.md).
+
+## A page per thing: path parameters
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct State { unused: Int }
+derive Clone for State
+
+fn initial() -> State { return State { unused: 0 } }
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.link("Item seven", "/items/7"))     // loaded in place, the back button works
+  return move screen
+}
+
+fn item(state: view State, params: view yarrow.Params) -> ui.Node {
+  return ui.heading("Item {params.get("id")}")
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> { return Err("nothing here") }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let first = routes.add("/", "Items", home)
+  let second = routes.add_with("/items/:id", "Item", item)
+  return yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "the path chooses the page" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let shown1 = testing.open(client, visitor, "/items/7")
+  assert(shown1.body.find("Item 7") >= 0)
+  assert(testing.open(client, visitor, "/items").status == 404)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## A component of your own
+
+It draws itself and handles the events of what it drew. `mount` and `deliver` keep two of them apart by key.
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct Switch { on: Bool }
+derive Clone for Switch
+
+impl yarrow.Component for Switch {
+  fn render(view self) -> ui.Node { return ui.button(if self.on { "on" } else { "off" }, "flip", "") }
+  fn handle(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    self.on = !self.on
+    return Ok(true)
+  }
+}
+
+struct State { light: Switch, fan: Switch }
+derive Clone for State
+
+fn initial() -> State { return State { light: Switch { on: false }, fan: Switch { on: false } } }
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(yarrow.mount("light", state.light))
+  screen.append(yarrow.mount("fan", state.fan))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    match yarrow.deliver("light", self.light, event) { Some(done) => { return done } None => {} }
+    match yarrow.deliver("fan", self.fan, event) { Some(done) => { return done } None => {} }
+    return Err("unknown action")
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Switches", home)
+  return yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "one switch flips alone" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  let after = testing.send(client, visitor, "/", "click", "light/flip", "")
+  assert(after.body.find(">on</button>") >= 0)
+  assert(after.body.find(">off</button>") >= 0)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## What visitors share, pushed live
+
+Shared data is a `Shared<Locked<..>>` in the state, given to every session by `app_from`. Read it while drawing,
+write it in `committed` (never in `update`), and return a line from `announce` so that open pages are redrawn.
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct State { total: Shared<Locked<Int>> }
+derive Clone for State
+
+fn home(state: view State, lines: view List<String>) -> ui.Node {
+  let total = state.total.get().with(|n| n)
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Votes: {total}"))
+  screen.append(ui.button("Vote", "vote", ""))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.action.eq("vote") { return Err("unknown action") }
+    return Ok(true)
+  }
+  fn committed(view self, page: view String, event: view yarrow.Event) {
+    self.total.get().with(|n| { n = n + 1 })
+  }
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    return Some(String.from("voted"))
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.live("/", "Votes", home)
+  let seed = State { total: Shared.new(Locked.new(0)) }
+  return yarrow.app_from(move routes, move seed, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "everyone sees the same count" {
+  let client = server.test_client(application())
+  var ada = testing.browser()
+  var bob = testing.browser()
+  let first = testing.open(client, ada, "/")
+  let second = testing.open(client, bob, "/")
+  let voted = testing.send(client, ada, "/", "click", "vote", "")
+  assert(voted.status == 200)
+  let shown2 = testing.open(client, bob, "/")
+  assert(shown2.body.find("Votes: 1") >= 0)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## Signing in and a guarded page
+
+This one trusts the name typed, to show the moving parts. Check a password in `prepare` with
+`crypto.verify_password`, as [examples/accounts](../examples/accounts/) does.
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct State { user: String }
+derive Clone for State
+
+fn initial() -> State { return State { user: String.new() } }
+
+fn welcome(state: view State) -> ui.Node { return ui.button("Enter as Ana", "enter", "") }
+
+fn private(state: view State) -> ui.Node { return ui.paragraph("Signed in as {state.user}") }
+
+fn need_user(state: view State) -> Option<String> {
+  if state.user.is_empty() { return Some(String.from("/")) }
+  return None
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.action.eq("enter") { return Err("unknown action") }
+    self.user = String.from("ana")
+    return Ok(true)
+  }
+  fn redirect(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    return Some(String.from("/account"))
+  }
+  // a new session identifier on sign-in: one planted before is worth nothing
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool { return event.action.eq("enter") }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let first = routes.add("/", "Welcome", welcome)
+  let second = routes.add("/account", "Account", private)
+  let guarded = routes.guard("/account", need_user)
+  return yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "the account page needs a sign-in" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  assert(testing.open(client, visitor, "/account").status == 303)
+  let page = testing.open(client, visitor, "/")
+  let entered = testing.send(client, visitor, "/", "click", "enter", "")
+  assert(testing.follow(visitor, entered).eq("/account"))
+  let shown3 = testing.open(client, visitor, "/account")
+  assert(shown3.body.find("Signed in as ana") >= 0)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## Uploading a file
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import yarrow.widgets
+import std.http.server
+import std.text
+
+struct State { note: String }
+derive Clone for State
+
+fn initial() -> State { return State { note: String.from("Nothing yet.") } }
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  var form = ui.form("send")
+  form.append(widgets.file_input("file"))
+  form.append(ui.button("Send", "send", ""))
+  screen.append(move form)
+  screen.append(ui.paragraph(state.note))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> { return Err("choose a file") }
+  fn upload(mut self, page: view String, event: view yarrow.Event, files: view List<yarrow.Upload>) -> Result<Bool, String> {
+    if files.len() != 1 { return Err("one file") }
+    // the client chooses the name, the type and the bytes: check what matters to you
+    self.note = String.from("{files.at(0).name}: {files.at(0).data.len()} bytes")
+    return Ok(true)
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Upload", home)
+  var site = yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+  site.max_upload(65536)
+  return move site
+}
+
+test "the file is received" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  let sent = testing.upload(client, visitor, "/", "send", "file", "a.txt", "hello")
+  assert(sent.body.find("a.txt: 5 bytes") >= 0)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```

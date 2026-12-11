@@ -66,6 +66,9 @@ routes.live("/chat", "Chat", chat)      // fn chat(state: view State, lines: vie
 fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> { .. }   // in State
 ```
 
+[Getting started](docs/GETTING_STARTED.md) goes on from here to a tested form; the [cookbook](docs/COOKBOOK.md) has
+whole programs for the usual needs.
+
 ## Components with their own state
 
 A component is a type that renders itself and handles the events of what it rendered. Keep it in your state, so
