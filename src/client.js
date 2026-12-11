@@ -120,12 +120,61 @@
     if (source) source.close();
     source = null;
     if (!root.hasAttribute('data-rx-live')) return;
-    source = new EventSource(location.pathname);
-    source.addEventListener('render', event => swap(event.data, 'push'));
-    source.addEventListener('goto', event => {
-      source.close();
+    source = root.hasAttribute('data-rx-socket') && window.WebSocket ? channel() : events();
+  }
+
+  function events() {
+    const stream = new EventSource(location.pathname);
+    stream.addEventListener('render', event => swap(event.data, 'push'));
+    stream.addEventListener('goto', event => {
+      stream.close();
       visit(event.data, true);
     });
+    return stream;
+  }
+
+  // The same over a WebSocket. It comes back when it is closed, later each time nothing arrives, and gives way
+  // to server-sent events when it never opens.
+  function channel() {
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname;
+    let socket = null;
+    let retry = null;
+    let done = false;
+    let opened = false;
+    let delay = 500;
+    const handle = {
+      close() {
+        done = true;
+        clearTimeout(retry);
+        socket.close();
+      }
+    };
+    function open() {
+      socket = new WebSocket(url);
+      socket.onopen = () => { opened = true; };
+      socket.onmessage = event => {
+        if (done) return;
+        delay = 500;
+        const body = event.data.slice(1);
+        if (event.data[0] === 'r') swap(body, 'push');
+        else if (event.data[0] === 'g') {
+          handle.close();
+          visit(body, true);
+        }
+      };
+      socket.onclose = () => {
+        if (done) return;
+        if (!opened) {
+          done = true;
+          if (source === handle) source = events();
+          return;
+        }
+        retry = setTimeout(open, delay);
+        delay = Math.min(delay * 2, 10000);
+      };
+    }
+    open();
+    return handle;
   }
 
   const timers = new Map();
@@ -154,6 +203,7 @@
         status.textContent = '';
         root.dataset.rxToken = next.dataset.rxToken;
         root.toggleAttribute('data-rx-live', next.hasAttribute('data-rx-live'));
+        root.toggleAttribute('data-rx-socket', next.hasAttribute('data-rx-socket'));
         root.replaceChildren(...next.childNodes);
         listen();
         if (push) window.scrollTo(0, 0);

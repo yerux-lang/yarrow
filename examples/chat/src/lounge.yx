@@ -1,4 +1,4 @@
-// A chat over server-sent events: reactive forms with rules, and a keyed list of messages, so that a new one
+// A chat pushed over a WebSocket (server-sent events when it cannot be opened): reactive forms with rules, and a keyed list of messages, so that a new one
 // does not touch the ones already shown nor what you are typing.
 import yarrow
 import yarrow.forms
@@ -106,5 +106,7 @@ impl yarrow.State for Demo {
 pub fn application(secret: view String) -> Result<yarrow.App<Demo>, String> {
   var routes = yarrow.pages < Demo > ()
   let _ = routes.live("/", "Lounge", room)?
-  return yarrow.app(move routes, initial, secret)
+  var site = yarrow.app(move routes, initial, secret)?
+  site.use_websocket()
+  return Ok(move site)
 }

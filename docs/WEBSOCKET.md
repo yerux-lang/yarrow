@@ -1,41 +1,27 @@
-# WebSocket: design (not implemented)
+# WebSocket
 
-yarrow pushes pages over server-sent events and takes events as POST requests. A WebSocket would put both on one
-connection. This is the plan for when the language can support it; nothing here exists yet.
+`site.use_websocket()` pushes live pages over a WebSocket. It needs a Yerux release with `std.websocket` (after
+2.0.0).
 
-## Why it cannot be built in the package today
+## What goes over it
 
-1. `std.http.server` owns the connection. A `Handler` returns a `Response`, or writes to a `Stream`
-   (`start`, `send`, `event`, `open`). Neither lets it read from the client after the request, or answer
-   `101 Switching Protocols` and take the socket.
-2. The handshake needs SHA-1 (`Sec-WebSocket-Accept`, RFC 6455 §4.2.2). `std.hash` has no SHA-1; `std.base64`
-   already covers the other half.
+Only the pushes. The server sends text messages: `r` followed by the page's fragment, which goes through the same
+keyed update as always, or `g` followed by the path to go to (a guard that stopped admitting the visitor). Events are
+still POSTed: an event may renew the session cookie (`State.renew`), which a socket cannot do.
 
-A package could open its own listener with `std.net` and speak HTTP and WebSocket itself, but that duplicates the
-server (limits, timeouts, header parsing) and splits one site over two ports. Not worth it.
+## Rules
 
-## What the language would need
+- A socket is opened only for a live page, with the cookie of an existing session and from a page of this site
+  (`Origin` must name the `Host`): a WebSocket is not covered by the same-origin policy, and the page shows the
+  visitor's state.
+- It is closed after `live_for` (60 s), so the browser comes back and the cookie is checked again, and pinged every
+  15 s.
+- `limit_streams` counts sockets and event streams together. Each holds a worker; thousands of idle visitors would
+  need an asynchronous server.
+- Server-sent events stay served. The page script falls back to them when a socket never opens, as behind a proxy
+  that does not pass upgrades, and reconnects a socket that closes with a growing pause.
 
-```
-trait Handler {
-  // asked first; true hands the connection to `upgrade`
-  fn upgrades(view self, req: view Request) -> Bool { return false }
-  fn upgrade(view self, req: view Request, socket: mut Socket) {}
-}
-// Socket: receive(timeout_ms) -> Result<Option<Message>, String>, send(Message) -> Bool, close(code)
-```
+## Not done
 
-The server would do the handshake, framing, masking, ping/pong, fragmentation, UTF-8 checks and the size limit of
-a message, so that no framework has to.
-
-## What yarrow would do with it
-
-- One socket per open page at the page's path. The client sends `{kind, action, value, fields}`; the server answers
-  with the rendered fragment, which goes through the same keyed update as today.
-- Authentication stays as it is: the signed cookie on the upgrade request and the event token in the first
-  message. The `Origin` header must match `Host`, since a WebSocket is not covered by the same-origin policy.
-- A published line wakes the sockets of its path (a channel per path) in place of the 100 ms poll of the stream.
-- The same limits: `limit_streams` for open sockets, one thread each. Thousands of idle sockets would need an
-  asynchronous server, which is a separate question.
-- Fallback: a page whose socket fails keeps working over POST and server-sent events, so nothing in the
-  application changes.
+Events over the socket, and waking the sockets of a path when something is published instead of looking every
+100 ms.

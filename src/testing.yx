@@ -1,6 +1,9 @@
 // A browser in the process, for tests: it keeps the cookie and the event token of one visitor.
 import yarrow
 import std.http.server
+import std.http
+import std.net
+import std.websocket
 
 pub struct Browser { cookie: String, token: String }
 
@@ -68,4 +71,26 @@ pub fn follow(visitor: mut Browser, answer: view server.Response) -> String {
   let to = header(answer, "X-Yarrow-Location")
   if !to.is_empty() { return move to }
   return header(answer, "Location")
+}
+
+/// GET `path` from a server on the loopback (see `yarrow.serve_on`), keeping the cookie of the visitor.
+pub fn fetch(port: Int, visitor: mut Browser, path: view String) -> String {
+  var headers = List < (String, String) >.new()
+  if !visitor.cookie.is_empty() { headers.push((String.from("Cookie"), visitor.cookie.clone())) }
+  let answer = http.get(net.address("127.0.0.1", port).unwrap(), "localhost", path, headers).unwrap()
+  for i in 0..answer.headers.len() {
+    if answer.headers.at(i).0.to_lower().eq("set-cookie") {
+      let set = answer.headers.at(i).1.clone()
+      visitor.cookie = set.slice(0, set.find(";"))
+    }
+  }
+  return answer.body.clone()
+}
+
+/// Opens the WebSocket of a live page, as its script does, with the visitor's cookie and `headers` (whole lines).
+pub fn connect(port: Int, visitor: view Browser, path: view String, headers: view List<String>) -> Result<websocket.Socket, String> {
+  var all = List<String>.new()
+  all.push("Cookie: {visitor.cookie}")
+  for i in 0..headers.len() { all.push(headers.at(i).clone()) }
+  return websocket.connect(net.address("127.0.0.1", port).unwrap(), path, all, 3000)
 }

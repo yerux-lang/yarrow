@@ -4,6 +4,7 @@ import ui
 import std.crypto
 import std.hash
 import std.http.server
+import std.websocket
 import std.net
 import std.text as strings
 import std.time
@@ -227,6 +228,8 @@ pub struct App<S> {
   theme: String,
   /// the largest body of an event, in bytes
   largest: Int,
+  /// whether live pages are pushed over a WebSocket rather than server-sent events
+  sockets: Bool,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
@@ -242,6 +245,7 @@ pub fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App
 fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<App<S>, String> {
   if secret.len() < 32 { return Err("the session key needs at least 32 bytes") }
   return Ok(App<S> {
+    sockets: false,
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
@@ -253,6 +257,10 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
 impl < S > App<S> {
   /// How many event streams may be open at once; `serve` has this many workers on top of those for pages.
   fn limit_streams(mut self, count: Int) { self.max_streams = count }
+
+  /// Pushes live pages over a WebSocket. The page script falls back to server-sent events, which stay served,
+  /// when the socket cannot be opened (a proxy that does not pass upgrades, say). Events are still POSTed.
+  fn use_websocket(mut self) { self.sockets = true }
 
   /// How long an event stream stays open before the browser opens another; 0 sends the page once and closes.
   fn live_for(mut self, milliseconds: Int) { self.stream_ms = milliseconds }
@@ -493,12 +501,12 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   })
 }
 
-fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, theme: view String) -> String {
+fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   page.push_str("<style>")
   page.push_str(theme)
   page.push_str(".rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}</style></head>")
-  let marker = if live { " data-rx-live" } else { "" }
+  let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
   page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
   page.push_str("</script></body></html>")
@@ -539,7 +547,7 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.theme)
+  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
@@ -684,7 +692,79 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mu
   }
 }
 
+// `push` over a WebSocket: "r" and the page again, or "g" and where to go instead
+fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, socket: mut websocket.Socket) {
+  let started = now_ms()
+  var pinged = started
+  var seen = -1
+  while socket.open() {
+    let version = feed_version(app, page.path)
+    if version != seen {
+      seen = version
+      match snapshot(app, id) {
+        Some(held) => {
+          match denied(page, held.state) {
+            Some(to) => {
+              if local(to) { let sent = socket.send_text("g{to}") }
+              return
+            }
+            None => {
+              let html = fragment(app, page, held.state, page.path)
+              if !socket.send_text("r{html}") { return }
+            }
+          }
+        }
+        None => { return }
+      }
+    }
+    // closing now and then makes the browser come back with its cookie, which is checked again
+    if now_ms() - started >= app.stream_ms { return }
+    if now_ms() - pinged >= 15000 {
+      pinged = now_ms()
+      if !socket.ping("") { return }
+    }
+    // sleeps until the browser says something (it only closes) or the next look at the feed
+    match socket.receive(100) {
+      Closed(_) => { return }
+      _ => {}
+    }
+  }
+}
+
+fn asks_socket(req: view server.Request) -> Bool {
+  match server.header(req, "upgrade") {
+    Some(value) => { return value.to_lower().eq("websocket") }
+    None => { return false }
+  }
+}
+
 impl < S: Clone + State > server.Handler for App<S> {
+  // only the live pages of a visitor with a session, asked for by a page of this site
+  fn upgrades(view self, req: view server.Request) -> Bool {
+    if !self.sockets || !server.same_origin(req) { return false }
+    let index = self.routes.find(req.path)
+    if index < 0 || !is_live(self.routes.entries.at(index)) { return false }
+    match cookie(self, req) {
+      Some(id) => { return snapshot(self, id).is_some() }
+      None => { return false }
+    }
+  }
+
+  fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
+    let page = self.routes.entries.at(self.routes.find(req.path))
+    let id = match cookie(self, req) {
+      Some(value) => { move value }
+      None => { return }
+    }
+    // sockets and event streams share one limit: each holds a worker
+    if self.streaming.add(1) >= self.max_streams {
+      socket.close(1013, "busy")
+    } else {
+      push_socket(self, page, id, socket)
+    }
+    let before = self.streaming.add(-1)
+  }
+
   fn streams(view self, req: view server.Request) -> Bool {
     if !req.method.eq("GET") { return false }
     let index = self.routes.find(req.path)
@@ -713,6 +793,8 @@ impl < S: Clone + State > server.Handler for App<S> {
   }
 
   fn handle(view self, req: view server.Request) -> server.Response {
+    // a handshake `upgrades` refused must not be answered with a page and a new session
+    if asks_socket(req) { return server.text(403, "no socket here") }
     let index = self.routes.find(req.path)
     if index < 0 { return server.text(404, "no such page") }
     let page = self.routes.entries.at(index)
@@ -739,9 +821,15 @@ pub fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int {
     Ok(value) => { move value }
     Err(problem) => { print(problem.message); return 1 }
   }
+  let stop = server.stop_handle()
+  serve_on(listener, move site, stop)
+  return 0
+}
+
+/// Serves on a listener the caller opened, as a test does on port 0, until `stop` is requested.
+pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop) {
   var limits = server.config()
   limits.workers = site.max_streams + 8
   limits.max_body = site.largest
-  let _ = server.serve(listener, Shared.new(move site), limits, server.stop_handle())
-  return 0
+  let _ = server.serve(listener, Shared.new(move site), limits, stop)
 }

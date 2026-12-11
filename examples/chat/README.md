@@ -1,6 +1,6 @@
 # chat
 
-A chat over server-sent events: two reactive forms with rules (`yarrow.forms`) and a keyed list of messages, so a
+A chat pushed over a WebSocket (server-sent events as the fallback): two reactive forms with rules (`yarrow.forms`) and a keyed list of messages, so a
 new one does not disturb what you are typing.
 
 ```sh

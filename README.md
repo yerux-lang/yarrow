@@ -132,6 +132,13 @@ optional methods of `State` do the rest:
 When `prepare` answers `Ok(true)`, `update` works on the copy it filled; if another event of the same session was
 committed in between, the answer is 409. See [accounts](examples/accounts/).
 
+## WebSocket
+
+`site.use_websocket()` pushes live pages over a WebSocket instead of server-sent events, to which the page falls
+back when it cannot open one. Only pages of your own site, with a session, get a socket. It needs a Yerux release
+with `std.websocket` (after 2.0.0). Test it with `yarrow.serve_on` on port 0, `testing.fetch` and
+`testing.connect`, as [examples/chat](examples/chat/) does. See [docs/WEBSOCKET.md](docs/WEBSOCKET.md).
+
 ## Parameters, overlays, themes, charts, uploads
 
 ```
@@ -206,7 +213,7 @@ every browser. See [examples/panel](examples/panel/).
 | `yarrow.forms` | `form text password select`, `Field.rule`, `Form.add handle render value error refuse reset` |
 | `Event` | `kind` ("click", "change", "submit"), `action`, `value`, `fields`, `field(name)` |
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
-| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, with `server.test_client(app)` |
+| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, with `server.test_client(app)` |
 
 Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
 `HttpOnly`, and the page runs only its own script (a nonce in `Content-Security-Policy`). Authorize actions in
@@ -235,8 +242,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 State and announcements live in memory, one process. Live pages have exact paths (no parameters). A pushed page replaces its
 whole region, which the script merges into the one shown. Each open live page holds a thread. There is no TLS:
 serve behind a proxy that has it. With Yerux 2.0.0 the idle workers of `std.http.server` poll their queues, so a
-listening server keeps the processor busy even with no visitors: a lower `limit_streams` means fewer of them. There is no WebSocket; [docs/WEBSOCKET.md](docs/WEBSOCKET.md) says why and how
-it would be added.
+listening server keeps the processor busy even with no visitors: a lower `limit_streams` means fewer of them. Live pages can be pushed over a WebSocket ([docs/WEBSOCKET.md](docs/WEBSOCKET.md)).
 
 ## Working on it
 

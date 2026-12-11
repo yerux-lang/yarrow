@@ -1,0 +1,53 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import std.net
+import std.text
+import std.websocket
+import lounge
+
+fn next(socket: mut websocket.Socket) -> String {
+  match socket.receive(3000) {
+    Text(message) => { return move message }
+    Closed(code) => { return "closed {code}" }
+    _ => { return String.from("nothing") }
+  }
+}
+
+fn visit(port: Int, hub: yarrow.Hub, stop: server.Stop) -> Int {
+  var ben = testing.browser()
+  let page = testing.fetch(port, ben, "/")
+  assert(text.contains(page, "data-rx-live data-rx-socket"))
+  let none = List<String>.new()
+  var socket = testing.connect(port, ben, "/", none).unwrap()
+  let first = next(socket)
+  assert(first.starts_with("r"))
+  hub.publish("/", "1\tana\t<b>hi</b>")
+  let pushed = next(socket)
+  assert(text.contains(pushed, "ana: &lt;b&gt;hi&lt;/b&gt;"))
+
+  // another site's page, or no session: no socket
+  var elsewhere = List<String>.new()
+  elsewhere.push(String.from("Origin: http://evil.example"))
+  assert(testing.connect(port, ben, "/", elsewhere).is_err())
+  let stranger = testing.browser()
+  assert(testing.connect(port, stranger, "/", none).is_err())
+  stop.request()
+  let last = next(socket)
+  assert(last.eq("closed 1001"))
+  return 0
+}
+
+test "a live page is pushed over a WebSocket to its own visitor" {
+  let site = lounge.application("local test session key, not a deployed secret").unwrap()
+  let hub = site.hub()
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let visitor = spawn move { return visit(port, move hub, move theirs) }
+    yarrow.serve_on(listener, move site, stop)
+    assert(visitor.join().unwrap() == 0)
+  }
+}
