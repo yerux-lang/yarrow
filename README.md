@@ -295,3 +295,5 @@ serve behind a proxy that has it. Live pages can be pushed over a WebSocket ([do
 ## License
 
 MIT or Apache-2.0, at your choice.
+
+See the [security policy](SECURITY.md) for deployment assumptions and private reporting.

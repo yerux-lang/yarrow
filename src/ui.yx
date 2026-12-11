@@ -147,6 +147,8 @@ fn local_path(path: view String) -> Bool {
 
 fn safe_attribute(name: view String, value: view String) -> Bool {
   if name.is_empty() || name.starts_with("on") || name.starts_with("data-rx") { return false }
+  // These attributes hold lists of URLs or submit forms outside this component.
+  if name.eq("srcset") || name.eq("ping") || name.eq("form") || name.eq("background") || name.eq("attributionsrc") { return false }
   if name.eq("style") || name.eq("class") || name.eq("srcdoc") || name.eq("formaction") || name.eq("action") { return false }
   for i in 0..name.len() {
     let b = name.byte(i)

@@ -30,6 +30,15 @@ fn visit(port: Int, hub: yarrow.Hub, stop: server.Stop) -> Int {
   var elsewhere = List<String>.new()
   elsewhere.push(String.from("Origin: http://evil.example"))
   assert(testing.connect(port, ben, "/", elsewhere).is_err())
+  var duplicate = List<String>.new()
+  duplicate.push(String.from("Origin: http://127.0.0.1:{port}"))
+  duplicate.push(String.from("Origin: http://127.0.0.1:{port}"))
+  assert(testing.connect(port, ben, "/", duplicate).is_err())
+  var bounded = testing.connect(port, ben, "/", none).unwrap()
+  assert(next(bounded).starts_with("r"))
+  let message = text.repeat("a", 65)
+  assert(bounded.send_text(message))
+  assert(next(bounded).eq("closed 1009"))
   let stranger = testing.browser()
   assert(testing.connect(port, stranger, "/", none).is_err())
   stop.request()
@@ -39,7 +48,8 @@ fn visit(port: Int, hub: yarrow.Hub, stop: server.Stop) -> Int {
 }
 
 test "a live page is pushed over a WebSocket to its own visitor" {
-  let site = lounge.application("local test session key, not a deployed secret").unwrap()
+  var site = lounge.application("local test session key, not a deployed secret").unwrap()
+  site.max_upload(64)
   let hub = site.hub()
   let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
   let port = net.listener_local_addr(listener).unwrap().port

@@ -21,6 +21,8 @@ impl yarrow.State for Site {
     self.clicks = self.clicks + 1
     return Ok(true)
   }
+
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool { return event.action.eq("renew") }
 }
 
 test "a visitor who clicked outlasts a crowd of newcomers" {
@@ -42,4 +44,70 @@ test "a visitor who clicked outlasts a crowd of newcomers" {
   assert(kept.body.contains("Clicks: 1"))
   // the one who never did anything made room
   assert(testing.send(site, passer, "/", "click", "add", "").status == 401)
+}
+
+test "HTTPS sessions use a host-only cookie and keep personal pages out of caches" {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Clicks", home)
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  app.require_secure_cookies()
+  let site = server.test_client(move app)
+  var before = testing.browser()
+  let page = testing.open(site, before, "/")
+  let cookie = testing.header(page, "Set-Cookie")
+  assert(cookie.starts_with("__Host-yarrow_sid="))
+  assert(cookie.contains("; Path=/; HttpOnly; SameSite=Lax; Secure"))
+  assert(!cookie.contains("Domain="))
+  assert(testing.header(page, "Cache-Control").eq("no-store"))
+  var after = testing.browser()
+  after.cookie = before.cookie.clone()
+  after.token = before.token.clone()
+  let reply = testing.send(site, after, "/", "click", "renew", "")
+  assert(reply.status == 200)
+  assert(testing.header(reply, "Set-Cookie").ends_with("; Secure"))
+  let _ = testing.follow(after, reply)
+  assert(!after.cookie.eq(before.cookie))
+  assert(!after.token.eq(before.token))
+  assert(testing.send(site, before, "/", "click", "add", "").status == 401)
+}
+
+test "HTML escapes text and rejects attributes with unchecked URL lists" {
+  var link = ui.element("a", "A & B < C")
+  link.set("href", "/items?x=1&y=2")
+  link.set("ping", "/statistics")
+  link.set("aria-label", "Say \"hello\"")
+  var img = ui.element("img", "")
+  img.set("srcset", "/a.png 1x, /b.png 2x")
+  var tree = ui.div()
+  tree.append(move link)
+  tree.append(move img)
+  let html = ui.render(tree)
+  assert(html.contains("A &amp; B &lt; C"))
+  assert(html.contains("href=\"/items?x=1&amp;y=2\""))
+  assert(html.contains("&quot;hello&quot;"))
+  assert(!html.contains(" ping="))
+  assert(!html.contains(" srcset="))
+}
+
+fn hidden(state: view Site, announcements: view List<String>) -> ui.Node { return home(state) }
+
+fn require_click(state: view Site) -> Option<String> {
+  if state.clicks == 0 { return Some(String.from("/")) }
+  return None
+}
+
+test "the WebSocket handshake honors the guard of a live page" {
+  var routes = yarrow.pages<Site>()
+  let _ = routes.add("/", "Public", home).unwrap()
+  let _ = routes.live("/live", "Private", hidden).unwrap()
+  let _ = routes.guard("/live", require_click).unwrap()
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  app.use_websocket()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  assert(testing.open(site, visitor, "/").status == 200)
+  let wire = "GET /live HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+  assert(site.request(wire).unwrap().status == 403)
+  assert(testing.send(site, visitor, "/", "click", "add", "").status == 200)
+  assert(site.request(wire).unwrap().status == 101)
 }

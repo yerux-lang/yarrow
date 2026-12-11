@@ -89,6 +89,7 @@ pub trait State {
   /// Called when a page is opened, with the path asked for, on a copy of the state and outside yarrow's locks: read
   /// from shared storage what the page shows. Ok(true) keeps the changed copy; Ok(false), the default, drops it;
   /// Err answers 422. It runs before the guard, and not again for the pushes of a live page.
+  /// Change the authenticated identity through an event that renews the session.
   fn load(mut self, page: view String) -> Result<Bool, String> { return Ok(false) }
 
   /// True after an event that changes who the visitor is (signing in or out): the session gets a new identifier,
@@ -218,6 +219,7 @@ pub struct App<S> {
   states: Locked<Map<String,
   Session<S>>>,
   cookie_key: String,
+  secure_cookies: Bool,
   csrf_key: String,
   idle_ms: Int,
   maximum: Int,
@@ -254,6 +256,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
   return Ok(App<S> {
     sockets: false,
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
+    secure_cookies: false,
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
@@ -262,6 +265,9 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
 }
 
 impl < S > App<S> {
+  /// Send session cookies only over HTTPS. Enable for a deployment behind a TLS proxy.
+  fn require_secure_cookies(mut self) { self.secure_cookies = true }
+
   /// How many event streams may be open at once; `serve` has this many workers on top of those for pages.
   fn limit_streams(mut self, count: Int) { self.max_streams = count }
 
@@ -326,8 +332,13 @@ fn now_ms() -> Int { return time.monotonic_ns() / 1000000 }
 
 fn csrf<S>(app: view App<S>, id: view String) -> String { return hash.hmac_sha256(app.csrf_key, id) }
 
+fn cookie_name(secure: Bool) -> String {
+  if secure { return String.from("__Host-yarrow_sid") }
+  return String.from("yarrow_sid")
+}
+
 fn cookie<S>(app: view App<S>, req: view server.Request) -> Option<String> {
-  return server.signed_session_cookie(req, "yarrow_sid", app.cookie_key)
+  return server.signed_session_cookie(req, cookie_name(app.secure_cookies), app.cookie_key)
 }
 
 struct Held<S> { state: S, version: Int }
@@ -346,16 +357,11 @@ fn snapshot<S: Clone>(app: view App<S>, id: view String) -> Option<Held<S>> {
   })
 }
 
-// moves a session to a new identifier
-fn rotate<S: Clone>(app: view App<S>, id: view String, next: view String) -> Bool {
-  return app.states.with(|states| {
-    let at = states.find(id)
-    if at < 0 || states.contains(next) { return false }
-    let moved = Session<S> { state: states.vals.at(at).state.clone(), touched: states.vals.at(at).touched, version: states.vals.at(at).version }
-    let _ = states.remove(id)
-    states.insert(next.clone(), move moved)
-    return true
-  })
+fn set_cookie<S>(app: view App<S>, answer: mut server.Response, id: view String) {
+  if server.set_signed_session_cookie(answer, cookie_name(app.secure_cookies), id, app.cookie_key) && app.secure_cookies {
+    let item = answer.headers.pop()
+    server.add_header(answer, item.0, "{item.1}; Secure")
+  }
 }
 
 fn denied<S>(page: view Page<S>, state: view S) -> Option<String> {
@@ -473,7 +479,7 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
   return Ok(move info)
 }
 
-enum Updated<S> { Gone, Stale, Rejected(String), Value(S, Option<String>, Bool) }
+enum Updated<S> { Gone, Stale, Unavailable, Rejected(String), Value(S, Option<String>, Bool, Option<String>) }
 
 // `prepared` is the copy `prepare` worked on, taken at version `seen`
 fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>, prepared: view Option<S>, seen: Int) -> Updated<S> {
@@ -485,11 +491,9 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
       let _ = states.remove(id)
       return Updated<S>.Gone
     }
+    if states.vals.at(at).version != seen { return Updated<S>.Stale }
     var candidate = match prepared {
-      Some(copy) => {
-        if states.vals.at(at).version != seen { return Updated<S>.Stale }
-        copy.clone()
-      }
+      Some(copy) => { copy.clone() }
       None => { states.vals.at(at).state.clone() }
     }
     let outcome = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
@@ -497,12 +501,24 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
       Ok(commit) => {
         var said: Option<String> = None
         if commit {
+          if candidate.renew(page, event) {
+            let next = match fresh() {
+              Some(value) => { move value }
+              None => { return Updated<S>.Unavailable }
+            }
+            if states.contains(next) { return Updated<S>.Unavailable }
+            said = candidate.announce(page, event)
+            let version = states.vals.at(at).version + 1
+            let _ = states.remove(id)
+            states.insert(next.clone(), Session<S> { state: candidate.clone(), touched: now, version: version })
+            return Updated<S>.Value(move candidate, move said, true, Some(move next))
+          }
           said = candidate.announce(page, event)
           states.vals[at].state = move candidate
           states.vals[at].version = states.vals.at(at).version + 1
         }
         states.vals[at].touched = now
-        return Updated<S>.Value(states.vals.at(at).state.clone(), move said, commit)
+        return Updated<S>.Value(states.vals.at(at).state.clone(), move said, commit, None)
       }
       Err(message) => { return Updated<S>.Rejected(move message) }
     }
@@ -594,7 +610,7 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
   let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
-  if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
+  if new_cookie { set_cookie(app, answer, id) }
   return move answer
 }
 
@@ -605,7 +621,7 @@ fn visit<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state:
       if !local(to) { return server.text(500, "invalid redirect") }
       var answer = server.empty(303)
       server.add_header(answer, "Location", to)
-      if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
+      if new_cookie { set_cookie(app, answer, id) }
       return move answer
     }
     None => { return show(app, page, id, state, new_cookie, path) }
@@ -618,7 +634,10 @@ fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version
   if !copy.load(path)? { return Ok(move state) }
   app.states.with(|states| {
     let at = states.find(id)
-    if at >= 0 && states.vals.at(at).version == version { states.vals[at].state = copy.clone() }
+    if at >= 0 && states.vals.at(at).version == version {
+      states.vals[at].state = copy.clone()
+      states.vals[at].version = version + 1
+    }
   })
   return Ok(move copy)
 }
@@ -679,9 +698,10 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   }
   match change(app, id, req.path, data.event, data.files, prepared, held.version) {
     Updated.Gone => { return server.text(401, "session expired") }
+    Updated.Unavailable => { return server.text(503, "session service unavailable") }
     Updated.Stale => { return server.text(409, "the page changed meanwhile; try again") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
-    Updated.Value(state, said, committed) => {
+    Updated.Value(state, said, committed, next_session) => {
       if committed { state.committed(req.path, data.event) }
       match said {
         Some(line) => {
@@ -690,25 +710,13 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
         }
         None => {}
       }
-      return answer_event(app, page, id, state, committed, req.path, data.event)
+      return answer_event(app, page, state, committed, next_session, req.path, data.event)
     }
   }
 }
 
 // what the browser gets after an accepted event: the page again or the way to another, and a new session when asked
-fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, committed: Bool, path: view String, event: view Event) -> server.Response {
-  var session = id.clone()
-  var renewed = false
-  if committed && state.renew(path, event) {
-    match fresh() {
-      Some(next) => {
-        if !rotate(app, id, next) { return server.text(503, "session service unavailable") }
-        session = move next
-        renewed = true
-      }
-      None => { return server.text(503, "session service unavailable") }
-    }
-  }
+fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, committed: Bool, next_session: view Option<String>, path: view String, event: view Event) -> server.Response {
   var to: Option<String> = None
   if committed { to = state.redirect(path, event) }
   if to.is_none() { to = denied(page, state) }
@@ -716,9 +724,12 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view
     Some(next) => { leave(next) }
     None => { server.response(200, "text/html; charset=utf-8", fragment(app, page, state, path)) }
   }
-  if renewed {
-    server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
-    let _ = server.set_signed_session_cookie(answer, "yarrow_sid", session, app.cookie_key)
+  match next_session {
+    Some(session) => {
+      server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
+      set_cookie(app, answer, session)
+    }
+    None => {}
   }
   return move answer
 }
@@ -807,8 +818,18 @@ impl < S: Clone + State > server.Handler for App<S> {
     if !self.sockets || !server.same_origin(req) { return false }
     let index = self.routes.find(req.path)
     if index < 0 || !is_live(self.routes.entries.at(index)) { return false }
+    var origins = 0
+    for i in 0..req.headers.len() {
+      if req.headers.at(i).0.to_lower().eq("origin") { origins = origins + 1 }
+    }
+    if origins > 1 { return false }
     match cookie(self, req) {
-      Some(id) => { return snapshot(self, id).is_some() }
+      Some(id) => {
+        match snapshot(self, id) {
+          Some(held) => { return denied(self.routes.entries.at(index), held.state).is_none() }
+          None => { return false }
+        }
+      }
       None => { return false }
     }
   }
@@ -895,4 +916,36 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
   limits.workers = site.max_streams + 8
   limits.max_body = site.largest
   let _ = server.serve(listener, Shared.new(move site), limits, stop)
+}
+
+// Exercise the interleaving between the page guard, a page load and the event commit.
+struct LoadTestState { writable: Bool }
+derive Clone for LoadTestState
+
+impl State for LoadTestState {
+  fn update(mut self, page: view String, event: view Event) -> Result<Bool, String> {
+    return Ok(true)
+  }
+
+  fn load(mut self, page: view String) -> Result<Bool, String> {
+    self.writable = false
+    return Ok(true)
+  }
+}
+
+test "a page load invalidates events checked against older session state" {
+  let seed = LoadTestState { writable: true }
+  let app = app_from(pages<LoadTestState>(), seed.clone(), "test secret of at least thirty-two bytes").unwrap()
+  assert(register(app, "local-test-session", seed))
+  let before = snapshot(app, "local-test-session").unwrap()
+  assert(before.state.writable)
+  let loaded = opened(app, "local-test-session", before.state.clone(), before.version, "/").unwrap()
+  assert(!loaded.writable)
+  let event = Event { kind: String.from("click"), action: String.from("write"), value: String.new(), fields: List<(String, String)>.new() }
+  let no_files = List<Upload>.new()
+  let no_prepared: Option<LoadTestState> = None
+  match change(app, "local-test-session", "/", event, no_files, no_prepared, before.version) {
+    Updated.Stale => {}
+    _ => { assert(false) }
+  }
 }

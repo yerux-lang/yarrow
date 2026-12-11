@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1
+
+- Rotate the session ID in the same critical section that commits an identity-changing event. Return
+  HTTP 409 when an event or page load changed the state after a request checked its page guard.
+- Add `App.require_secure_cookies` for TLS deployments.
+- Check page guards before WebSocket upgrades and reject repeated Origin headers.
+- Reject component attributes containing unchecked URL lists or external form associations.
+
 ## 0.9.0
 
 - `State.load(path)`: fill the state when a page is opened.
