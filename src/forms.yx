@@ -21,7 +21,7 @@ pub enum Rule {
   SameAs(String),
 }
 
-pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule>, kind: Int }
+pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule>, kind: Int, least: Int, most: Int }
 
 pub struct Form { action: String, fields: List<Field>, checks_typing: Bool }
 
@@ -45,9 +45,12 @@ const LINE: Int = 0
 const AREA: Int = 1
 const CHECK: Int = 2
 const DATE: Int = 3
+const RADIO: Int = 4
+const SLIDER: Int = 5
+const SWITCH: Int = 6
 
 fn blank(name: view String, label: view String) -> Field {
-  return Field { name: name.clone(), label: label.clone(), value: String.new(), error: String.new(), secret: false, choices: List<String>.new(), rules: List<Rule>.new(), kind: LINE }
+  return Field { name: name.clone(), label: label.clone(), value: String.new(), error: String.new(), secret: false, choices: List<String>.new(), rules: List<Rule>.new(), kind: LINE, least: 0, most: 0 }
 }
 
 pub fn text(name: view String, label: view String) -> Field { return blank(name, label) }
@@ -84,6 +87,30 @@ pub fn checkbox(name: view String, caption: view String) -> Field {
 pub fn date(name: view String, label: view String) -> Field {
   var out = blank(name, label)
   out.kind = DATE
+  return move out
+}
+
+/// As `select`, shown as radio buttons. Radio groups of one page need different field names.
+pub fn radio(name: view String, label: view String, choices: List<String>) -> Field {
+  var out = select(name, label, move choices)
+  out.kind = RADIO
+  return move out
+}
+
+/// A whole number from `least` to `most`, chosen by sliding; it begins at `least`.
+pub fn slider(name: view String, label: view String, least: Int, most: Int) -> Field {
+  var out = blank(name, label)
+  out.kind = SLIDER
+  out.value = "{least}"
+  out.least = least
+  out.most = most
+  return move out
+}
+
+/// A checkbox drawn as an on/off switch: its value is "on" or "".
+pub fn toggle(name: view String, caption: view String) -> Field {
+  var out = blank(name, caption)
+  out.kind = SWITCH
   return move out
 }
 
@@ -163,6 +190,7 @@ impl Form {
     for i in 0..self.fields.len() {
       var value = String.new()
       if self.fields.at(i).choices.len() > 0 { value = self.fields.at(i).choices.at(0).clone() }
+      if self.fields.at(i).kind == SLIDER { value = "{self.fields.at(i).least}" }
       self.fields[i].value = move value
       self.fields[i].error = String.new()
     }
@@ -172,7 +200,13 @@ impl Form {
   fn problem(view self, i: Int) -> String {
     let value = self.fields.at(i).value.clone()
     if value.len() > longest(self.fields.at(i).kind) { return String.from("This is too long.") }
-    if self.fields.at(i).kind == CHECK && !value.is_empty() && !value.eq("on") { return String.from("Tick the box or leave it.") }
+    if self.fields.at(i).kind == SLIDER {
+      var n = 0
+      if !value.parse_int(n) || n < self.fields.at(i).least || n > self.fields.at(i).most {
+        return String.from("Enter a number from {self.fields.at(i).least} to {self.fields.at(i).most}.")
+      }
+    }
+    if (self.fields.at(i).kind == CHECK || self.fields.at(i).kind == SWITCH) && !value.is_empty() && !value.eq("on") { return String.from("Tick the box or leave it.") }
     if self.fields.at(i).kind == DATE && !value.trim().is_empty() && !day_like(value) { return String.from("Enter a date.") }
     if self.fields.at(i).choices.len() > 0 && !self.fields.at(i).choices.contains(value) { return String.from("Choose one of the list.") }
     let empty = value.trim().is_empty()
@@ -241,13 +275,25 @@ impl Form {
       let changes = "{self.action}:{name}"
       let kind = self.fields.at(i).kind
       // a checkbox comes with its own label
-      var group = if kind == CHECK {
+      var group = if kind == CHECK || kind == SWITCH {
         widgets.checkbox(name, self.fields.at(i).label, self.fields.at(i).value.eq("on"), changes)
+      } else if kind == RADIO {
+        var set = ui.element("fieldset", "")
+        set.append(ui.element("legend", self.fields.at(i).label))
+        move set
       } else {
         ui.label(self.fields.at(i).label)
       }
       group.keyed(name)
-      if kind == CHECK {
+      if kind == SWITCH {
+        group.styled(ui.props("rx-switch", ""))
+      } else if kind == CHECK {
+      } else if kind == RADIO {
+        group.append(widgets.radio_group(name, self.fields.at(i).choices, self.fields.at(i).value, changes))
+      } else if kind == SLIDER {
+        var number = 0
+        let _ = self.fields.at(i).value.parse_int(number)
+        group.append(widgets.slider(name, number, self.fields.at(i).least, self.fields.at(i).most, changes))
       } else if kind == AREA {
         var area = widgets.textarea(name, self.fields.at(i).value, changes)
         if self.checks_typing { area.live() }

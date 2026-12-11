@@ -2,6 +2,8 @@
 # Test the library, the browser script and the examples without starting listeners.
 set -euo pipefail
 cd "$(dirname "$0")"
+# the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)
+diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests
 bash tools/check_docs.sh
 python3 -I tools/gen_client.py --check
@@ -13,3 +15,4 @@ for manifest in examples/*/yerux.toml; do
     yerux build src/main.yx -o "$(mktemp -d)/example"
   )
 done
+(cd bench && yerux build src/main.yx -o "$(mktemp -d)/bench")

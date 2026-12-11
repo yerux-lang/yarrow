@@ -10,6 +10,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [Uploading a file](#uploading-a-file)
 - [A table to sort and search](#a-table-to-sort-and-search)
 - [Loading when a page opens, with your own styles](#loading-when-a-page-opens-with-your-own-styles)
+- [Rooms: live pages with parameters and Markdown](#rooms-live-pages-with-parameters-and-markdown)
 
 For WebSocket instead of server-sent events, see [WEBSOCKET.md](WEBSOCKET.md).
 
@@ -392,6 +393,67 @@ test "the page shows what was loaded" {
   let page = testing.open(client, visitor, "/")
   assert(text.contains(page.body, "In stock: 12"))
   assert(text.contains(page.body, "main p{{font-size:2rem}}"))
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## Rooms: live pages with parameters and Markdown
+
+```yerux
+import yarrow
+import yarrow.forms
+import yarrow.testing
+import yarrow.ui
+import yarrow.widgets
+import std.http.server
+import std.text
+
+struct State { post: forms.Form }
+derive Clone for State
+
+fn initial() -> State {
+  var post = forms.form("post")
+  post.add(forms.textarea("words", "Say (Markdown) ").rule(forms.Rule.Required))
+  return State { post: move post }
+}
+
+fn room(state: view State, params: view yarrow.Params, lines: view List<String>) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Room {params.get("name")}"))
+  for i in 0..lines.len() { screen.append(widgets.markdown(lines.at(i))) }
+  screen.append(state.post.render("Post"))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    match self.post.handle(event) {
+      forms.Outcome.Ignored => { return Err("unknown action") }
+      _ => { return Ok(true) }
+    }
+  }
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    let words = self.post.value("words")
+    if event.kind.eq("submit") && !words.is_empty() { return Some(move words) }
+    return None
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.live_with("/rooms/:name", "Room", room)
+  return yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "each room has its own messages" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/rooms/yard")
+  let sent = testing.send(client, visitor, "/rooms/yard", "submit", "post", "words=**hi**")
+  assert(text.contains(sent.body, "<strong>hi</strong>"))
+  let other = testing.open(client, visitor, "/rooms/attic")
+  assert(!text.contains(other.body, "<strong>hi</strong>"))
 }
 
 fn main() { let _ = yarrow.serve(application(), 8000) }

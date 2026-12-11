@@ -1,0 +1,115 @@
+// What a page and an event cost: in the process (rendering, sessions, tokens) and over loopback with a connection
+// per request. The page has a table of 100 rows, a form and a counter. Client and server share the machine.
+// Run `yerux build src/main.yx -o bench && ./bench`.
+import yarrow
+import yarrow.forms
+import yarrow.tables
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.net
+import std.time
+
+struct State { count: Int, listing: tables.Table, join: forms.Form }
+
+derive Clone for State
+
+fn home(state: view State) -> ui.Node {
+  var headers = List<String>.new()
+  headers.push(String.from("Number"))
+  headers.push(String.from("Name"))
+  var rows = List<List<String>>.new()
+  for i in 0..100 {
+    var row = List<String>.new()
+    row.push("{i}")
+    row.push("item {i}")
+    rows.push(move row)
+  }
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Count: {state.count}"))
+  screen.append(ui.button("+1", "add", ""))
+  screen.append(state.listing.render("items", headers, rows))
+  screen.append(state.join.render("Join"))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.count = self.count + 1
+    return Ok(true)
+  }
+}
+
+fn initial() -> State {
+  var join = forms.form("join")
+  join.add(forms.text("name", "Name ").rule(forms.Rule.Required))
+  return State { count: 0, listing: tables.table(20), join: move join }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages < State > ()
+  let added = routes.add("/", "Bench", home)
+  return yarrow.app(move routes, initial, "a benchmark secret of thirty-two bytes or more").unwrap()
+}
+
+fn report(name: view String, rounds: Int, nanos: Int, bytes: Int) {
+  let elapsed = if nanos < 1 { 1 } else { nanos }
+  print("{name}: {rounds * 1000000000 / elapsed} per second, {elapsed / rounds / 1000} us each, {bytes / rounds} bytes")
+}
+
+fn in_process(rounds: Int) {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let first = testing.open(client, visitor, "/")
+  var started = time.monotonic_ns()
+  var bytes = 0
+  for i in 0..rounds { bytes = bytes + testing.open(client, visitor, "/").body.len() }
+  report("page, in process", rounds, time.monotonic_ns() - started, bytes)
+  started = time.monotonic_ns()
+  bytes = 0
+  for i in 0..rounds {
+    let answer = testing.send(client, visitor, "/", "click", "add", "")
+    assert(answer.status == 200)
+    bytes = bytes + answer.body.len()
+  }
+  report("event, in process", rounds, time.monotonic_ns() - started, bytes)
+}
+
+fn visitor_of(port: Int, rounds: Int) -> Int {
+  var visitor = testing.browser()
+  var bytes = 0
+  for i in 0..rounds { bytes = bytes + testing.fetch(port, visitor, "/").len() }
+  return bytes
+}
+
+fn over_sockets(port: Int, clients: Int, rounds: Int, stop: server.Stop) -> Int {
+  let started = time.monotonic_ns()
+  var bytes = 0
+  scope {
+    var visitors = List<JoinHandle<Int>>.new()
+    for i in 0..clients {
+      let h = spawn move { return visitor_of(port, rounds) }
+      visitors.push(move h)
+    }
+    while visitors.len() > 0 {
+      let h = visitors.pop()
+      bytes = bytes + h.join().unwrap()
+    }
+  }
+  report("page over loopback, {clients} visitors", clients * rounds, time.monotonic_ns() - started, bytes)
+  stop.request()
+  return 0
+}
+
+fn main() {
+  in_process(3000)
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let theirs = stop.share()
+    let driver = spawn move { return over_sockets(port, 16, 200, move theirs) }
+    yarrow.serve_on(listener, application(), stop)
+    let done = driver.join()
+  }
+}

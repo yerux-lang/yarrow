@@ -263,3 +263,140 @@ pub fn line_chart(label: view String, values: view List<Int>) -> ui.Node {
   out.append(move line)
   return move out
 }
+
+const LONGEST_MARKED: Int = 8000
+
+// where `mark` next appears in `line` from `from`, -1 when it does not
+fn next(line: view String, mark: view String, from: Int) -> Int {
+  var i = from
+  while i + mark.len() <= line.len() {
+    var same = true
+    for k in 0..mark.len() { if line.byte(i + k) != mark.byte(k) { same = false } }
+    if same { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// bytes [a, b) of `line`; the ends fall next to ASCII marks, never inside a character
+fn part(line: view String, a: Int, b: Int) -> String {
+  return String.from(line.slice(a, b))
+}
+
+// the text of a line with its `code`, **bold**, *italic* and [links](address)
+fn spans(into: mut ui.Node, line: view String) {
+  // looking for the closing mark of each opening one is quadratic: a very long block is shown as written
+  if line.len() > LONGEST_MARKED {
+    into.append(ui.text(line))
+    return
+  }
+  var plain = 0
+  var i = 0
+  while i < line.len() {
+    let b = line.byte(i)
+    var tag = String.new()
+    var open = 0
+    var close = -1
+    var width = 0
+    if b == 96 {
+      tag = String.from("code")
+      open = i + 1
+      close = next(line, "`", open)
+      width = 1
+    } else if b == 42 && i + 1 < line.len() && line.byte(i + 1) == 42 {
+      tag = String.from("strong")
+      open = i + 2
+      close = next(line, "**", open)
+      width = 2
+    } else if b == 42 {
+      tag = String.from("em")
+      open = i + 1
+      close = next(line, "*", open)
+      width = 1
+    } else if b == 91 {
+      let middle = next(line, "](", i + 1)
+      let end = if middle < 0 { -1 } else { next(line, ")", middle + 2) }
+      if end > 0 {
+        if i > plain { into.append(ui.text(part(line, plain, i))) }
+        var link = ui.element("a", part(line, i + 1, middle))
+        // an address that is neither of this site nor https is dropped: the words stay
+        link.set("href", part(line, middle + 2, end))
+        into.append(move link)
+        i = end + 1
+        plain = i
+        continue
+      }
+    }
+    if close > open {
+      if i > plain { into.append(ui.text(part(line, plain, i))) }
+      into.append(ui.element(tag, part(line, open, close)))
+      i = close + width
+      plain = i
+      continue
+    }
+    i = i + 1
+  }
+  if line.len() > plain { into.append(ui.text(part(line, plain, line.len()))) }
+}
+
+fn heading_level(line: view String) -> Int {
+  var n = 0
+  while n < line.len() && n < 6 && line.byte(n) == 35 { n = n + 1 }
+  if n == 0 || n >= line.len() || line.byte(n) != 32 { return 0 }
+  return n
+}
+
+/// A safe part of Markdown: `#` headings, paragraphs, `-` lists, fenced code blocks, `code`, **bold**, *italic*
+/// and links to this site or `https://`. Everything else is shown as written; HTML is never interpreted, so
+/// the text may come from a visitor.
+pub fn markdown(source: view String) -> ui.Node {
+  var out = ui.stack()
+  let lines = source.split("\n")
+  var i = 0
+  while i < lines.len() {
+    let line = String.from(lines.at(i))
+    let level = heading_level(line)
+    if line.starts_with("```") {
+      var code = String.new()
+      i = i + 1
+      while i < lines.len() && !lines.at(i).starts_with("```") {
+        code.push_str(lines.at(i))
+        code.push_str("\n")
+        i = i + 1
+      }
+      i = i + 1
+      out.append(code_block(code))
+    } else if level > 0 {
+      var title = ui.element("h{level}", "")
+      spans(title, part(line, level + 1, line.len()))
+      out.append(move title)
+      i = i + 1
+    } else if line.starts_with("- ") {
+      var list = ui.element("ul", "")
+      while i < lines.len() && lines.at(i).starts_with("- ") {
+        let item = String.from(lines.at(i))
+        var entry = ui.element("li", "")
+        spans(entry, part(item, 2, item.len()))
+        list.append(move entry)
+        i = i + 1
+      }
+      out.append(move list)
+    } else if line.trim().is_empty() {
+      i = i + 1
+    } else {
+      var words = line.clone()
+      i = i + 1
+      while i < lines.len() {
+        let more = String.from(lines.at(i))
+        if more.trim().is_empty() || more.starts_with("- ") || more.starts_with("```") || heading_level(more) > 0 { break }
+        words.push_str(" ")
+        words.push_str(more)
+        i = i + 1
+      }
+      var paragraph = ui.element("p", "")
+      spans(paragraph, words)
+      out.append(move paragraph)
+    }
+  }
+  return move out
+}

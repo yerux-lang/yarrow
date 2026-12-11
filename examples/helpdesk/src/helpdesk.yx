@@ -1,0 +1,360 @@
+// A help desk: sign in with a password hash, a table of tickets to sort and search, a form with validation to
+// open one, and a page per ticket with a Markdown description, replies pushed live to whoever is reading it and a
+// dialog to confirm closing. Tickets and accounts are shared by all visitors; forms and tables are each one's own.
+import yarrow
+import yarrow.forms
+import yarrow.tables
+import yarrow.ui
+import yarrow.widgets
+import std.crypto
+
+pub struct Reply { author: String, text: String }
+
+pub struct Ticket { id: Int, title: String, body: String, urgency: String, open: Bool, author: String, replies: List<Reply> }
+
+struct Desk { tickets: List<Ticket>, last: Int }
+
+pub struct Account { name: String, hash: String }
+
+/// What a committed event asks of the shared desk.
+enum Command {
+  Nothing,
+  /// title, body, urgency
+  Open(String, String, String),
+  /// ticket and text
+  Answer(Int, String),
+  Close(Int),
+}
+
+pub struct State {
+  desk: Shared<Locked<Desk>>,
+  accounts: Shared<List<Account>>,
+  user: String,
+  /// what `load` copied from the desk for the page being shown
+  tickets: List<Ticket>,
+  login: forms.Form,
+  ticket: forms.Form,
+  reply: forms.Form,
+  listing: tables.Table,
+  closing: Bool,
+  command: Command,
+}
+
+derive Clone for Reply
+derive Clone for Ticket
+derive Clone for Account
+derive Clone for Command
+derive Clone for State
+
+const MOST: Int = 500
+
+// ── pages ──
+
+fn menu(state: view State) -> ui.Node {
+  var out = widgets.row()
+  out.append(ui.link("Tickets", "/tickets"))
+  out.append(ui.link("New ticket", "/new"))
+  out.append(widgets.badge(state.user))
+  out.append(ui.button("Sign out", "sign-out", ""))
+  return move out
+}
+
+fn sign_in_page(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Help desk"))
+  screen.append(state.login.render("Sign in"))
+  return move screen
+}
+
+fn tickets_page(state: view State) -> ui.Node {
+  var headers = List<String>.new()
+  headers.push(String.from("Number"))
+  headers.push(String.from("Title"))
+  headers.push(String.from("Urgency"))
+  headers.push(String.from("State"))
+  var rows = List<List<String>>.new()
+  for i in 0..state.tickets.len() {
+    var row = List<String>.new()
+    row.push("{state.tickets.at(i).id}")
+    row.push(state.tickets.at(i).title.clone())
+    row.push(state.tickets.at(i).urgency.clone())
+    row.push(String.from(if state.tickets.at(i).open { "open" } else { "closed" }))
+    rows.push(move row)
+  }
+  var screen = ui.stack()
+  screen.append(menu(state))
+  screen.append(state.listing.render("tickets", headers, rows))
+  var links = ui.element("ul", "")
+  for i in 0..state.tickets.len() {
+    if !state.tickets.at(i).open { continue }
+    var entry = ui.element("li", "")
+    entry.append(ui.link("Ticket {state.tickets.at(i).id}: {state.tickets.at(i).title}", "/ticket/{state.tickets.at(i).id}"))
+    links.append(move entry)
+  }
+  screen.append(widgets.card("Open now"))
+  screen.append(move links)
+  return move screen
+}
+
+fn new_page(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(menu(state))
+  screen.append(ui.heading("New ticket"))
+  screen.append(state.ticket.render("Open ticket"))
+  return move screen
+}
+
+fn number(text: view String) -> Int {
+  var out = 0
+  if !text.parse_int(out) { return -1 }
+  return out
+}
+
+fn position(tickets: view List<Ticket>, id: Int) -> Int {
+  for i in 0..tickets.len() {
+    if tickets.at(i).id == id { return i }
+  }
+  return -1
+}
+
+// live: the announced lines only say that something changed; what is shown is read from the desk
+fn ticket_page(state: view State, params: view yarrow.Params, lines: view List<String>) -> ui.Node {
+  let id = number(params.get("id"))
+  let found = state.desk.get().with(|desk| {
+    let at = position(desk.tickets, id)
+    if at < 0 { return Option<Ticket>.None }
+    return Some(desk.tickets.at(at).clone())
+  })
+  var screen = ui.stack()
+  screen.append(menu(state))
+  if found.is_none() {
+    screen.append(widgets.callout("warning", "No such ticket."))
+    return move screen
+  }
+  let ticket = found.unwrap()
+  screen.append(ui.heading(ticket.title))
+  var tags = widgets.row()
+  tags.append(widgets.badge(ticket.urgency))
+  tags.append(widgets.badge(if ticket.open { "open" } else { "closed" }))
+  tags.append(widgets.badge(ticket.author))
+  screen.append(move tags)
+  screen.append(widgets.markdown(ticket.body))
+  screen.append(widgets.divider())
+  for i in 0..ticket.replies.len() {
+    var card = widgets.card(ticket.replies.at(i).author)
+    card.keyed("reply-{i}")
+    card.append(widgets.markdown(ticket.replies.at(i).text))
+    screen.append(move card)
+  }
+  if ticket.open {
+    screen.append(state.reply.render("Reply"))
+    if ticket.author.eq(state.user) { screen.append(ui.button("Close ticket", "ask-close", "")) }
+  }
+  if state.closing {
+    var content = ui.stack()
+    content.append(ui.paragraph("No more replies will be accepted."))
+    content.append(ui.button("Close it", "close", ""))
+    screen.append(widgets.modal("Close this ticket?", "keep", move content))
+  }
+  return move screen
+}
+
+fn need_user(state: view State) -> Option<String> {
+  if state.user.is_empty() { return Some(String.from("/")) }
+  return None
+}
+
+// ── events ──
+
+impl yarrow.State for State {
+  // read the desk when a page is opened
+  fn load(mut self, page: view String) -> Result<Bool, String> {
+    self.tickets = self.desk.get().with(|desk| {
+      var out = List<Ticket>.new()
+      for i in 0..desk.tickets.len() { out.push(desk.tickets.at(i).clone()) }
+      return move out
+    })
+    self.closing = false
+    return Ok(true)
+  }
+
+  // checking a password is slow on purpose, so it happens here, outside the session lock
+  fn prepare(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.kind.eq("submit") || !event.action.eq("login") { return Ok(false) }
+    match self.login.handle(event) {
+      forms.Outcome.Valid => {}
+      _ => { return Ok(true) }
+    }
+    let name = self.login.value("name")
+    for i in 0..self.accounts.get().len() {
+      let account = self.accounts.get().at(i)
+      if account.name.eq(name) && crypto.verify_password(self.login.value("password"), account.hash) {
+        self.user = move name
+        self.login.reset()
+        return Ok(true)
+      }
+    }
+    self.login.refuse("password", "Wrong name or password.")
+    return Ok(true)
+  }
+
+  // only the visitor's own state changes here; the desk is written in `committed`
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.command = Command.Nothing
+    if event.action.eq("login") { return Ok(true) } // done by `prepare`
+    if event.action.starts_with("login:") {
+      let _ = self.login.handle(event)
+      return Ok(true)
+    }
+    if self.user.is_empty() { return Err("sign in first") }
+    if event.action.eq("sign-out") {
+      self.user = String.new()
+      return Ok(true)
+    }
+    if self.listing.handle("tickets", event) { return Ok(true) }
+    match self.ticket.handle(event) {
+      forms.Outcome.Valid => {
+        self.command = Command.Open(self.ticket.value("title"), self.ticket.value("body"), self.ticket.value("urgency"))
+        self.ticket.reset()
+        return Ok(true)
+      }
+      forms.Outcome.Ignored => {}
+      _ => { return Ok(true) }
+    }
+    let here = match yarrow.params("/ticket/:id", page) {
+      Some(params) => { number(params.get("id")) }
+      None => { -1 }
+    }
+    if here < 0 { return Err("unknown action") }
+    match self.reply.handle(event) {
+      forms.Outcome.Valid => {
+        self.command = Command.Answer(here, self.reply.value("text"))
+        self.reply.reset()
+        return Ok(true)
+      }
+      forms.Outcome.Ignored => {}
+      _ => { return Ok(true) }
+    }
+    if event.action.eq("ask-close") {
+      self.closing = true
+    } else if event.action.eq("keep") {
+      self.closing = false
+    } else if event.action.eq("close") {
+      self.closing = false
+      self.command = Command.Close(here)
+    } else {
+      return Err("unknown action")
+    }
+    return Ok(true)
+  }
+
+  fn committed(view self, page: view String, event: view yarrow.Event) {
+    let command = self.command.clone()
+    let user = self.user.clone()
+    self.desk.get().with(|desk| apply(desk, command, user))
+  }
+
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    match self.command {
+      Answer(id, text) => { return Some(String.from("reply")) }
+      Close(id) => { return Some(String.from("closed")) }
+      _ => { return None }
+    }
+  }
+
+  fn redirect(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if event.action.eq("login") && !self.user.is_empty() { return Some(String.from("/tickets")) }
+    if event.action.eq("sign-out") { return Some(String.from("/")) }
+    match self.command {
+      Open(title, body, urgency) => { return Some(String.from("/tickets")) }
+      _ => { return None }
+    }
+  }
+
+  // a new session identifier on signing in and out
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool {
+    return event.action.eq("sign-out") || (event.action.eq("login") && !self.user.is_empty())
+  }
+}
+
+fn apply(desk: mut Desk, command: view Command, user: view String) {
+  match command {
+    Open(title, body, urgency) => {
+      if desk.tickets.len() >= MOST { return }
+      desk.last = desk.last + 1
+      desk.tickets.push(Ticket {
+        id: desk.last,
+        title: title.clone(),
+        body: body.clone(),
+        urgency: urgency.clone(),
+        open: true,
+        author: user.clone(),
+        replies: List<Reply>.new(),
+      })
+    }
+    Answer(id, text) => {
+      let at = position(desk.tickets, id)
+      if at >= 0 && desk.tickets.at(at).open && desk.tickets.at(at).replies.len() < 200 {
+        desk.tickets[at].replies.push(Reply { author: user.clone(), text: text.clone() })
+      }
+    }
+    Close(id) => {
+      let at = position(desk.tickets, id)
+      if at >= 0 && desk.tickets.at(at).author.eq(user) { desk.tickets[at].open = false }
+    }
+    Nothing => {}
+  }
+}
+
+// ── the application ──
+
+fn initial(accounts: List<Account>) -> State {
+  var login = forms.form("login")
+  login.add(forms.text("name", "Name ").rule(forms.Rule.Required))
+  login.add(forms.password("password", "Password ").rule(forms.Rule.Required))
+  var urgencies = List<String>.new()
+  urgencies.push(String.from("low"))
+  urgencies.push(String.from("normal"))
+  urgencies.push(String.from("high"))
+  var ticket = forms.form("ticket")
+  ticket.add(forms.text("title", "Title ").rule(forms.Rule.Required).rule(forms.Rule.Length(4, 80)))
+  ticket.add(forms.radio("urgency", "Urgency", move urgencies))
+  ticket.add(forms.textarea("body", "What happens (Markdown) ").rule(forms.Rule.Required))
+  var reply = forms.form("reply")
+  reply.add(forms.textarea("text", "Your reply ").rule(forms.Rule.Required))
+  return State {
+    desk: Shared.new(Locked.new(Desk { tickets: List<Ticket>.new(), last: 0 })),
+    accounts: Shared.new(move accounts),
+    user: String.new(),
+    tickets: List<Ticket>.new(),
+    login: move login,
+    ticket: move ticket,
+    reply: move reply,
+    listing: tables.table(10),
+    closing: false,
+    command: Command.Nothing,
+  }
+}
+
+/// `accounts` are pairs of name and password.
+pub fn application(secret: view String, accounts: view List < (String, String) >) -> Result<yarrow.App<State>, String> {
+  var known = List<Account>.new()
+  for i in 0..accounts.len() {
+    match crypto.hash_password(accounts.at(i).1) {
+      Ok(hash) => { known.push(Account { name: accounts.at(i).0.clone(), hash: move hash }) }
+      Err(_) => { return Err("no source of randomness") }
+    }
+  }
+  var routes = yarrow.pages < State > ()
+  let _ = routes.add("/", "Sign in", sign_in_page)?
+  let _ = routes.add("/tickets", "Tickets", tickets_page)?
+  let _ = routes.add("/new", "New ticket", new_page)?
+  let _ = routes.live_with("/ticket/:id", "Ticket", ticket_page)?
+  let _ = routes.guard("/tickets", need_user)?
+  let _ = routes.guard("/new", need_user)?
+  let _ = routes.guard("/ticket/:id", need_user)?
+  var site = yarrow.app_from(move routes, initial(move known), secret)?
+  let themed = site.use_theme("auto", "#0b7285")
+  let styled = site.use_styles("body{{max-width:56rem}} .rx-card h2{{font-size:.9rem}}")
+  return Ok(move site)
+}

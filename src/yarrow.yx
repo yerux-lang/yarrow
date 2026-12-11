@@ -135,6 +135,7 @@ enum Display<S> {
   Own(shared fn(view S) -> ui.Node),
   Live(shared fn(view S, view List<String>) -> ui.Node),
   With(shared fn(view S, view Params) -> ui.Node),
+  LiveWith(shared fn(view S, view Params, view List<String>) -> ui.Node),
 }
 
 enum Guard<S> {
@@ -162,6 +163,12 @@ impl < S > Pages<S> {
   /// over server-sent events, each time something is announced.
   fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String> {
     return self.register(path, title, Display<S>.Live(move display))
+  }
+
+  /// A live page with `:name` segments: `live_with("/rooms/:room", ..)`. Each path has its own announced lines;
+  /// publish to one with `hub.publish("/rooms/yard", line)`.
+  fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String> {
+    return self.register(path, title, Display<S>.LiveWith(move display))
   }
 
   /// Protects the page at `path`: while `check` gives a path, the visitor is sent there instead, and the page is
@@ -526,12 +533,18 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
 }
 
 const FEED_LINES: Int = 100
+const FEEDS: Int = 1024
 
 impl Hub {
   /// Adds a line to the live page at `path`: every browser showing it gets the page again.
   fn publish(view self, path: view String, line: view String) {
     self.feeds.get().with(|feeds| {
-      if !feeds.contains(path) { feeds.insert(String.from(path), Feed { version: 0, lines: List<String>.new() }) }
+      if !feeds.contains(path) {
+        // visitors choose the paths of a page with parameters: the oldest feed makes room
+        if feeds.len() >= FEEDS { let gone = feeds.keys.at(0).clone()
+          let _ = feeds.remove(gone) }
+        feeds.insert(String.from(path), Feed { version: 0, lines: List<String>.new() })
+      }
       let at = feeds.find(path)
       if feeds.vals.at(at).lines.len() >= FEED_LINES { let _ = feeds.vals[at].lines.remove(0) }
       feeds.vals[at].lines.push(String.from(line))
@@ -563,7 +576,7 @@ fn document(title: view String, nonce: view String, token: view String, fragment
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -590,13 +603,21 @@ fn fragment<S>(app: view App<S>, page: view Page<S>, state: view S, path: view S
       return ui.render(display(state, found))
     }
     Own(display) => { return ui.render(display(state)) }
-    Live(display) => { return ui.render(display(state, feed_lines(app, page.path))) }
+    Live(display) => { return ui.render(display(state, feed_lines(app, path))) }
+    LiveWith(display) => {
+      let found = match params(page.path, path) {
+        Some(value) => { move value }
+        None => { Params { names: List<String>.new(), values: List<String>.new() } }
+      }
+      return ui.render(display(state, found, feed_lines(app, path)))
+    }
   }
 }
 
 fn is_live<S>(page: view Page<S>) -> Bool {
   match page.display {
     Live(_) => { return true }
+    LiveWith(_) => { return true }
     Own(_) => { return false }
     With(_) => { return false }
   }
@@ -706,7 +727,7 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
       match said {
         Some(line) => {
           let hub = app.hub()
-          hub.publish(page.path, line)
+          hub.publish(req.path, line)
         }
         None => {}
       }
@@ -735,13 +756,13 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
 }
 
 // sends the page again each time something is announced on it, until the client leaves or the stream is old enough
-fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mut server.Stream) {
+fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, path: view String, out: mut server.Stream) {
   if !out.start(200, "text/event-stream") { return }
   let started = now_ms()
   var pinged = started
   var seen = -1
   while out.open() {
-    let version = feed_version(app, page.path)
+    let version = feed_version(app, path)
     if version != seen {
       seen = version
       match snapshot(app, id) {
@@ -751,7 +772,7 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mu
               if local(to) { let sent = out.event("goto", to) }
               return
             }
-            None => { if !out.event("render", fragment(app, page, held.state, page.path)) { return } }
+            None => { if !out.event("render", fragment(app, page, held.state, path)) { return } }
           }
         }
         None => { return }
@@ -767,12 +788,12 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mu
 }
 
 // `push` over a WebSocket: "r" and the page again, or "g" and where to go instead
-fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, socket: mut websocket.Socket) {
+fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, path: view String, socket: mut websocket.Socket) {
   let started = now_ms()
   var pinged = started
   var seen = -1
   while socket.open() {
-    let version = feed_version(app, page.path)
+    let version = feed_version(app, path)
     if version != seen {
       seen = version
       match snapshot(app, id) {
@@ -783,7 +804,7 @@ fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, 
               return
             }
             None => {
-              let html = fragment(app, page, held.state, page.path)
+              let html = fragment(app, page, held.state, path)
               if !socket.send_text("r{html}") { return }
             }
           }
@@ -844,7 +865,7 @@ impl < S: Clone + State > server.Handler for App<S> {
     if self.streaming.add(1) >= self.max_streams {
       socket.close(1013, "busy")
     } else {
-      push_socket(self, page, id, socket)
+      push_socket(self, page, id, req.path, socket)
     }
     let before = self.streaming.add(-1)
   }
@@ -871,7 +892,7 @@ impl < S: Clone + State > server.Handler for App<S> {
     if self.streaming.add(1) >= self.max_streams {
       let refused = out.start(503, "text/plain")
     } else {
-      push(self, page, id, out)
+      push(self, page, id, req.path, out)
     }
     let before = self.streaming.add(-1)
   }

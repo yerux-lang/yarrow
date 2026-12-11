@@ -1,0 +1,56 @@
+import yarrow
+import yarrow.testing
+import helpdesk
+import std.http.server
+import std.text
+
+fn site() -> server.TestClient<yarrow.App<helpdesk.State>> {
+  var accounts = List < (String, String) >.new()
+  accounts.push((String.from("ana"), String.from("correct horse")))
+  accounts.push((String.from("bo"), String.from("battery staple")))
+  var app = helpdesk.application("a demo secret, replace it with your own", accounts).unwrap()
+  app.live_for(0)
+  return server.test_client(move app)
+}
+
+fn enter(client: view server.TestClient<yarrow.App<helpdesk.State>>, visitor: mut testing.Browser, body: view String) {
+  let page = testing.open(client, visitor, "/")
+  let answer = testing.send(client, visitor, "/", "submit", "login", body)
+  assert(testing.follow(visitor, answer).eq("/tickets"))
+}
+
+test "a ticket is opened, answered by another and closed by its author" {
+  let client = site()
+  var ana = testing.browser()
+  var bo = testing.browser()
+  let refused = testing.open(client, ana, "/tickets")
+  assert(refused.status == 303)
+  let first = testing.open(client, ana, "/")
+  let wrong = testing.send(client, ana, "/", "submit", "login", "name=ana&password=nope")
+  assert(text.contains(wrong.body, "Wrong name or password."))
+  enter(client, ana, "name=ana&password=correct+horse")
+  enter(client, bo, "name=bo&password=battery+staple")
+  let page = testing.open(client, ana, "/new")
+  let short = testing.send(client, ana, "/new", "submit", "ticket", "title=x&urgency=high&body=")
+  assert(text.contains(short.body, "Use 4 to 80 characters."))
+  let opened = testing.send(client, ana, "/new", "submit", "ticket", "title=Printer+on+fire&urgency=high&body=**Smoke**+everywhere")
+  assert(testing.follow(ana, opened).eq("/tickets"))
+  let listed = testing.open(client, bo, "/tickets")
+  assert(text.contains(listed.body, "<td>Printer on fire</td>"))
+  let ticket = testing.open(client, bo, "/ticket/1")
+  assert(text.contains(ticket.body, "<strong>Smoke</strong>"))
+  assert(!text.contains(ticket.body, "Close ticket"))
+  let answered = testing.send(client, bo, "/ticket/1", "submit", "reply", "text=Unplug+it")
+  assert(text.contains(answered.body, "Unplug it"))
+  let seen = testing.listen(client, ana, "/ticket/1")
+  assert(text.contains(seen.body, "Unplug it"))
+  let mine = testing.open(client, ana, "/ticket/1")
+  let asked = testing.send(client, ana, "/ticket/1", "click", "ask-close", "")
+  assert(text.contains(asked.body, "Close this ticket?"))
+  let closed = testing.send(client, ana, "/ticket/1", "click", "close", "")
+  assert(text.contains(closed.body, ">closed</span>"))
+  assert(!text.contains(closed.body, "rx-dialog"))
+  let signed_out = testing.send(client, ana, "/tickets", "click", "sign-out", "")
+  assert(testing.follow(ana, signed_out).eq("/"))
+  assert(testing.open(client, ana, "/ticket/1").status == 303)
+}

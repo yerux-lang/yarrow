@@ -69,6 +69,9 @@ fn announce(view self, page: view String, event: view yarrow.Event) -> Option<St
 [Getting started](docs/GETTING_STARTED.md) goes on from here to a tested form; the [cookbook](docs/COOKBOOK.md) has
 whole programs for the usual needs.
 
+Measured figures are in [benchmarks](docs/BENCHMARKS.md). What may change between releases is said in [API stability](docs/STABILITY.md); coming from an older version, see
+the [migration guide](docs/MIGRATION.md).
+
 ## Components with their own state
 
 A component is a type that renders itself and handles the events of what it rendered. Keep it in your state, so
@@ -100,7 +103,8 @@ match self.join.handle(event) {                                // in update
 ```
 
 Fields: `forms.text`, `password`, `select`, `textarea` (10000 bytes), `checkbox` (its value is "on" or "") and
-`date` (`2026-03-31`; days that do not exist are refused).
+`date` (`2026-03-31`; days that do not exist are refused), `radio` (as `select`, with buttons),
+`slider(name, label, least, most)` and `toggle` (a switch).
 Rules: `Required`, `Length(least, most)`, `Email`, `Range(low, high)`, `SameAs(field)`. `forms.password` is never
 sent back to the browser, `forms.select` accepts only its choices, `Form.refuse(name, problem)` adds your own
 check, `Form.reset()` empties it. A form is a field of your state and derives `Clone`.
@@ -194,6 +198,18 @@ For anything else, `ui.element(tag, text)` builds an element of a fixed list of 
 attributes (no event handlers, `style` or unsafe addresses) and `node.on_change(action)` wires an input. Check in
 `update` every value you receive. See the [gallery](examples/gallery/).
 
+## Markdown
+
+`widgets.markdown(text)` shows headings, paragraphs, `-` lists, fenced code, `code`, **bold**, *italic* and links
+to this site or `https://`. HTML is never interpreted, so the text may be a visitor's.
+
+## Live pages with parameters
+
+```
+routes.live_with("/rooms/:room", "Room", room)   // fn room(state: view State, params: view yarrow.Params, lines: view List<String>)
+app.hub().publish("/rooms/yard", "hello")         // each path has its own lines
+```
+
 ## Tables
 
 A table the visitor sorts by pressing a header, searches and pages through. The rows come from you; what the
@@ -233,6 +249,7 @@ every browser. See [examples/panel](examples/panel/).
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
 | [examples/chat](examples/chat/) | chat pushed over a WebSocket, with reactive forms |
+| [examples/helpdesk](examples/helpdesk/) | a whole application: sign-in, tickets table, Markdown, live replies, dialog |
 | [examples/directory](examples/directory/) | sortable, searchable, paged table; text area, date and checkbox fields |
 
 ## Reference
@@ -253,7 +270,7 @@ every browser. See [examples/panel](examples/panel/).
 | `App.hub()`, `Hub.publish(path, line)` | announce from outside an event, from any thread |
 | `yarrow.Component`, `mount(key, c)`, `deliver(key, c, event)` | parts with their own state |
 | `yarrow.tables` | `table(size)`, `Table.render(key, headers, rows)`, `Table.handle(key, event)` |
-| `yarrow.forms` | `form text password select textarea checkbox date`, `Field.rule`, `Form.add handle render value error refuse reset` |
+| `yarrow.forms` | `form text password select textarea checkbox date radio slider toggle`, `Field.rule`, `Form.add handle render value error refuse reset` |
 | `Event` | `kind` ("click", "change", "submit"), `action`, `value`, `fields`, `field(name)` |
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
 | `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, with `server.test_client(app)` |
@@ -270,15 +287,15 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | --- | --- | --- |
 | State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
 | Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook, on load | event chaining, partial updates while a handler runs, blur and key events |
-| Pages | several routes, path parameters, titles, live pages, navigation without reload, redirects from events, guarded pages | parameters on live pages, wildcards, meta tags |
+| Pages | several routes, path parameters (live pages too), titles, live pages, navigation without reload, redirects from events, guarded pages | wildcards, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
-| Forms | text, password, select, checkbox, date, radio, slider, textarea, validation rules | switch, upload progress; radio and slider in `yarrow.forms` |
-| Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists | editable data grid, richer charts, markdown, icons |
+| Forms | text, password, select, checkbox, switch, date, radio, slider, textarea, validation rules | upload progress |
+| Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists, markdown | editable data grid, richer charts, icons |
 | Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory | CRUD over a database |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk | CRUD over a database |
 
 ## Limits
 

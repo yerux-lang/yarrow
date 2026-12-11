@@ -1,0 +1,6 @@
+# public only so that the modules of the library can call them: not part of the API
+: Pages\.fn register\(
+: Pages\.fn find\(
+: Form\.fn index\(
+: Form\.fn problem\(
+: Form\.fn set\(

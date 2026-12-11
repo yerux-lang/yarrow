@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 (not released)
+
+- `forms.radio`, `forms.slider` and `forms.toggle`.
+- `Pages.live_with`: live pages with parameters, each path with its own lines.
+- `widgets.markdown`: a safe subset of Markdown.
+- API stability policy ([docs/STABILITY.md](docs/STABILITY.md)), with the surface in `docs/API.txt` checked by
+  `check.sh`, and a [migration guide](docs/MIGRATION.md).
+- Example `helpdesk`: a whole application. Published benchmarks ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+
 ## 0.9.1
 
 - Rotate the session ID in the same critical section that commits an identity-changing event. Return

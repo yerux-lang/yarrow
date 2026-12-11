@@ -1,0 +1,6 @@
+[package]
+name = "helpdesk"
+version = "0.1.0"
+
+[dependencies]
+yarrow = { path = "../.." }

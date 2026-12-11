@@ -1,0 +1,106 @@
+// Radio, slider and switch fields; Markdown that never lets markup through; live pages with parameters.
+import yarrow
+import forms
+import testing
+import ui
+import widgets
+import std.http.server
+import std.text
+
+struct State { order: forms.Form, sent: String }
+derive Clone for State
+
+fn initial() -> State {
+  var order = forms.form("order")
+  var sizes = List<String>.new()
+  sizes.push(String.from("small"))
+  sizes.push(String.from("large"))
+  order.add(forms.radio("size", "Size", move sizes))
+  order.add(forms.slider("sugar", "Sugar", 0, 5))
+  order.add(forms.toggle("gift", "It is a gift"))
+  return State { order: move order, sent: String.new() }
+}
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(state.order.render("Order"))
+  screen.append(ui.paragraph(state.sent))
+  return move screen
+}
+
+fn room(state: view State, params: view yarrow.Params, lines: view List<String>) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Room {params.get("name")}"))
+  for i in 0..lines.len() { screen.append(ui.paragraph(lines.at(i))) }
+  screen.append(ui.button("Wave", "wave", ""))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("wave") { return Ok(true) }
+    match self.order.handle(event) {
+      forms.Outcome.Valid => {
+        self.sent = String.from("{self.order.value("size")} {self.order.value("sugar")} [{self.order.value("gift")}]")
+      }
+      forms.Outcome.Ignored => { return Err("unknown action") }
+      _ => {}
+    }
+    return Ok(true)
+  }
+  fn announce(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if !event.action.eq("wave") { return None }
+    return Some(String.from("a wave in {page}"))
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages < State > ()
+  let first = routes.add("/", "Order", home)
+  let second = routes.live_with("/rooms/:name", "Room", room)
+  var site = yarrow.app(move routes, initial, "a test secret of at least thirty-two bytes").unwrap()
+  site.live_for(0)
+  return move site
+}
+
+test "radio buttons, a slider and a switch" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(text.contains(page.body, "<legend>Size</legend>"))
+  assert(text.contains(page.body, "type=\"radio\""))
+  assert(text.contains(page.body, "type=\"range\""))
+  assert(text.contains(page.body, "rx-switch"))
+  let wrong = testing.send(client, visitor, "/", "submit", "order", "size=huge&sugar=9&gift=maybe")
+  assert(text.contains(wrong.body, "Choose one of the list."))
+  assert(text.contains(wrong.body, "Enter a number from 0 to 5."))
+  let good = testing.send(client, visitor, "/", "submit", "order", "size=large&sugar=3&gift=on")
+  assert(text.contains(good.body, "large 3 [on]"))
+}
+
+test "each path of a live page has its own lines" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let yard = testing.open(client, visitor, "/rooms/yard")
+  assert(text.contains(yard.body, "Room yard"))
+  let waved = testing.send(client, visitor, "/rooms/yard", "click", "wave", "")
+  assert(waved.status == 200)
+  let pushed = testing.listen(client, visitor, "/rooms/yard")
+  assert(text.contains(pushed.body, "a wave in /rooms/yard"))
+  let attic = testing.open(client, visitor, "/rooms/attic")
+  assert(!text.contains(attic.body, "a wave in"))
+}
+
+test "markdown shows text and never markup" {
+  let source = "# Title **now**\n\nSome *words* with `code <b>` and a [link](https://example.org).\nSame paragraph.\n\n- one\n- two\n\n```\n<script>x</script>\n```\n[bad](javascript:alert(1)) and <img src=x onerror=y>"
+  let shown = ui.render(widgets.markdown(source))
+  assert(text.contains(shown, "<h1>Title <strong>now</strong></h1>"))
+  assert(text.contains(shown, "<em>words</em>"))
+  assert(text.contains(shown, "<code>code &lt;b&gt;</code>"))
+  assert(text.contains(shown, "<a href=\"https://example.org\">link</a>"))
+  assert(text.contains(shown, "<li>one</li><li>two</li>"))
+  assert(text.contains(shown, "Same paragraph."))
+  assert(!text.contains(shown, "<script>"))
+  assert(!text.contains(shown, "<img"))
+  assert(!text.contains(shown, "javascript:"))
+}

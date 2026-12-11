@@ -1,0 +1,146 @@
+forms: Field.fn rule(self, rule: Rule) -> Field
+forms: Form.fn add(mut self, field: Field)
+forms: Form.fn error(view self, name: view String) -> String
+forms: Form.fn handle(mut self, event: view yarrow.Event) -> Outcome
+forms: Form.fn live(mut self)
+forms: Form.fn refuse(mut self, name: view String, problem: view String)
+forms: Form.fn render(view self, submit: view String) -> ui.Node
+forms: Form.fn reset(mut self)
+forms: Form.fn value(view self, name: view String) -> String
+forms: Outcome.Changed
+forms: Outcome.Ignored
+forms: Outcome.Invalid
+forms: Outcome.Valid
+forms: Rule.Email
+forms: Rule.Length(Int, Int)
+forms: Rule.Range(Int, Int)
+forms: Rule.Required
+forms: Rule.SameAs(String)
+forms: enum Outcome
+forms: enum Rule
+forms: fn checkbox(name: view String, caption: view String) -> Field
+forms: fn date(name: view String, label: view String) -> Field
+forms: fn form(action: view String) -> Form
+forms: fn password(name: view String, label: view String) -> Field
+forms: fn radio(name: view String, label: view String, choices: List<String>) -> Field
+forms: fn select(name: view String, label: view String, choices: List<String>) -> Field
+forms: fn slider(name: view String, label: view String, least: Int, most: Int) -> Field
+forms: fn text(name: view String, label: view String) -> Field
+forms: fn textarea(name: view String, label: view String) -> Field
+forms: fn toggle(name: view String, caption: view String) -> Field
+forms: struct Field
+forms: struct Form
+tables: Table.fn handle(mut self, key: view String, event: view yarrow.Event) -> Bool
+tables: Table.fn render(view self, key: view String, headers: view List<String>, rows: view List<List<String>>) -> ui.Node
+tables: fn table(size: Int) -> Table
+tables: struct Table
+testing: fn browser() -> Browser
+testing: fn connect(port: Int, visitor: view Browser, path: view String, headers: view List<String>) -> Result<websocket.Socket, String>
+testing: fn fetch(port: Int, visitor: mut Browser, path: view String) -> String
+testing: fn follow(visitor: mut Browser, answer: view server.Response) -> String
+testing: fn header(answer: view server.Response, name: view String) -> String
+testing: fn listen<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String) -> server.Response
+testing: fn open<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: mut Browser, path: view String) -> server.Response
+testing: fn post<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, body: view String) -> server.Response
+testing: fn send<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, kind: view String, action: view String, fields: view String) -> server.Response
+testing: fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, action: view String, field: view String, name: view String, content: view String) -> server.Response
+testing: struct Browser
+ui: Kind = TextNode, Div, Paragraph, Heading, Button, Input, Password, Select, Option, Form, Stack, Items, Item, Label, Link, Element
+ui: Node.fn append(mut self, child: Node)
+ui: Node.fn keyed(mut self, key: view String)
+ui: Node.fn live(mut self)
+ui: Node.fn on_change(mut self, action: view String)
+ui: Node.fn on_escape(mut self, action: view String)
+ui: Node.fn set(mut self, name: view String, value: view String)
+ui: Node.fn styled(mut self, settings: Props)
+ui: enum Kind
+ui: fn button(label: view String, action: view String, value: view String) -> Node
+ui: fn div() -> Node
+ui: fn element(tag: view String, value: view String) -> Node
+ui: fn field(caption: view String, name: view String, value: view String, on_change: view String) -> Node
+ui: fn form(on_submit: view String) -> Node
+ui: fn heading(value: view String) -> Node
+ui: fn input(name: view String, value: view String, on_change: view String) -> Node
+ui: fn item() -> Node
+ui: fn items() -> Node
+ui: fn label(value: view String) -> Node
+ui: fn link(caption: view String, path: view String) -> Node
+ui: fn paragraph(value: view String) -> Node
+ui: fn password(name: view String, on_change: view String) -> Node
+ui: fn props(class_name: view String, style: view String) -> Props
+ui: fn render(root: view Node) -> String
+ui: fn scoped(key: view String, tree: Node) -> Node
+ui: fn select(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> Node
+ui: fn stack() -> Node
+ui: fn text(value: view String) -> Node
+ui: struct Node
+ui: struct Props
+widgets: fn badge(label: view String) -> ui.Node
+widgets: fn bar_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
+widgets: fn bullets(lines: view List<String>) -> ui.Node
+widgets: fn callout(tone: view String, message: view String) -> ui.Node
+widgets: fn card(title: view String) -> ui.Node
+widgets: fn checkbox(name: view String, caption: view String, checked: Bool, on_change: view String) -> ui.Node
+widgets: fn code_block(source: view String) -> ui.Node
+widgets: fn disclosure(summary: view String) -> ui.Node
+widgets: fn divider() -> ui.Node
+widgets: fn file_input(name: view String) -> ui.Node
+widgets: fn grid(columns: Int) -> ui.Node
+widgets: fn image(source: view String, alternative: view String) -> ui.Node
+widgets: fn line_chart(label: view String, values: view List<Int>) -> ui.Node
+widgets: fn markdown(source: view String) -> ui.Node
+widgets: fn modal(title: view String, close: view String, content: ui.Node) -> ui.Node
+widgets: fn progress(value: Int, total: Int) -> ui.Node
+widgets: fn quote(words: view String) -> ui.Node
+widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
+widgets: fn row() -> ui.Node
+widgets: fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node
+widgets: fn table(headers: view List<String>, rows: view List<List<String>>) -> ui.Node
+widgets: fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node
+widgets: fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node
+widgets: fn toast(message: view String) -> ui.Node
+yarrow: App.fn allow_images(mut self)
+yarrow: App.fn hub(view self) -> Hub
+yarrow: App.fn limit_sessions(mut self, count: Int)
+yarrow: App.fn limit_streams(mut self, count: Int)
+yarrow: App.fn live_for(mut self, milliseconds: Int)
+yarrow: App.fn max_upload(mut self, bytes: Int)
+yarrow: App.fn require_secure_cookies(mut self)
+yarrow: App.fn use_styles(mut self, css: view String) -> Bool
+yarrow: App.fn use_theme(mut self, mode: view String, accent: view String) -> Bool
+yarrow: App.fn use_websocket(mut self)
+yarrow: Component.fn handle(mut self, event: view Event) -> Result<Bool, String>
+yarrow: Component.fn render(view self) -> ui.Node
+yarrow: Event.fn field(view self, name: view String) -> Option<String>
+yarrow: Event.fn within(view self, key: view String) -> Option<Event>
+yarrow: Hub.fn publish(view self, path: view String, line: view String)
+yarrow: Pages.fn add(mut self, path: view String, title: view String, display: shared fn(view S) -> ui.Node) -> Result<Bool, String>
+yarrow: Pages.fn add_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params) -> ui.Node) -> Result<Bool, String>
+yarrow: Pages.fn guard(mut self, path: view String, check: shared fn(view S) -> Option<String>) -> Result<Bool, String>
+yarrow: Pages.fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String>
+yarrow: Pages.fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String>
+yarrow: Params.fn get(view self, name: view String) -> String
+yarrow: State.fn announce(view self, page: view String, event: view Event) -> Option<String>
+yarrow: State.fn committed(view self, page: view String, event: view Event)
+yarrow: State.fn load(mut self, page: view String) -> Result<Bool, String>
+yarrow: State.fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String>
+yarrow: State.fn redirect(view self, page: view String, event: view Event) -> Option<String>
+yarrow: State.fn renew(view self, page: view String, event: view Event) -> Bool
+yarrow: State.fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
+yarrow: State.fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String>
+yarrow: fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String>
+yarrow: fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App<S>, String>
+yarrow: fn deliver<C: Component>(key: view String, component: mut C, event: view Event) -> Option<Result<Bool, String>>
+yarrow: fn mount<C: Component>(key: view String, component: view C) -> ui.Node
+yarrow: fn pages<S>() -> Pages<S>
+yarrow: fn params(pattern: view String, path: view String) -> Option<Params>
+yarrow: fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int
+yarrow: fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop)
+yarrow: struct App
+yarrow: struct Event
+yarrow: struct Hub
+yarrow: struct Pages
+yarrow: struct Params
+yarrow: struct Upload
+yarrow: trait Component
+yarrow: trait State

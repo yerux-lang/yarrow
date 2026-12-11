@@ -1,0 +1,14 @@
+// `yerux run` serves http://127.0.0.1:8000 with the account ana / change-me. Replace it, and the secret, before
+// using this for anything.
+import yarrow
+import helpdesk
+import std.env
+
+fn main() {
+  var accounts = List < (String, String) >.new()
+  accounts.push((String.from("ana"), String.from("change-me")))
+  match helpdesk.application("a demo secret, replace it with your own", accounts) {
+    Ok(site) => { env.exit(yarrow.serve(move site, 8000)) }
+    Err(problem) => { print(problem) }
+  }
+}
