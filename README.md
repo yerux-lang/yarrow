@@ -239,7 +239,8 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 ## Limits
 
-State and announcements live in memory, one process. Live pages have exact paths (no parameters). A pushed page replaces its
+State and announcements live in memory, one process, with at most 1024 sessions (`limit_sessions`): a new visitor
+then takes the place of the one idle longest, preferring sessions that never sent an event. Live pages have exact paths (no parameters). A pushed page replaces its
 whole region, which the script merges into the one shown. Each open live page holds a thread. There is no TLS:
 serve behind a proxy that has it. With Yerux 2.0.0 the idle workers of `std.http.server` poll their queues, so a
 listening server keeps the processor busy even with no visitors: a lower `limit_streams` means fewer of them. Live pages can be pushed over a WebSocket ([docs/WEBSOCKET.md](docs/WEBSOCKET.md)).

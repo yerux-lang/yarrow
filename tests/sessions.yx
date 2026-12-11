@@ -1,0 +1,45 @@
+// A full session table makes room instead of refusing new visitors, and keeps those who did something.
+import yarrow
+import testing
+import ui
+import std.http.server
+
+struct Site { clicks: Int }
+derive Clone for Site
+
+fn seed() -> Site { return Site { clicks: 0 } }
+
+fn home(state: view Site) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Clicks: {state.clicks}"))
+  screen.append(ui.button("+1", "add", ""))
+  return move screen
+}
+
+impl yarrow.State for Site {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.clicks = self.clicks + 1
+    return Ok(true)
+  }
+}
+
+test "a visitor who clicked outlasts a crowd of newcomers" {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Clicks", home)
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  app.limit_sessions(3)
+  let site = server.test_client(move app)
+  var regular = testing.browser()
+  let page = testing.open(site, regular, "/")
+  assert(testing.send(site, regular, "/", "click", "add", "").status == 200)
+  var passer = testing.browser()
+  let seen = testing.open(site, passer, "/")
+  for i in 0..10 {
+    var crowd = testing.browser()
+    assert(testing.open(site, crowd, "/").status == 200)
+  }
+  let kept = testing.open(site, regular, "/")
+  assert(kept.body.contains("Clicks: 1"))
+  // the one who never did anything made room
+  assert(testing.send(site, passer, "/", "click", "add", "").status == 401)
+}

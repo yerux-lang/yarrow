@@ -258,6 +258,10 @@ impl < S > App<S> {
   /// How many event streams may be open at once; `serve` has this many workers on top of those for pages.
   fn limit_streams(mut self, count: Int) { self.max_streams = count }
 
+  /// How many sessions are kept in memory (1024). When they are all taken, a new visitor takes the place of the one
+  /// idle longest, preferring sessions that never did anything.
+  fn limit_sessions(mut self, count: Int) { self.maximum = if count < 1 { 1 } else { count } }
+
   /// Pushes live pages over a WebSocket. The page script falls back to server-sent events, which stay served,
   /// when the socket cannot be opened (a proxy that does not pass upgrades, say). Events are still POSTed.
   fn use_websocket(mut self) { self.sockets = true }
@@ -361,9 +365,28 @@ fn leave(to: view String) -> server.Response {
   return move answer
 }
 
+// The session that goes when there is no room: the one idle longest among those never used (what crawlers and
+// one-off visits leave), else the one idle longest of all.
+fn disposable<S>(states: view Map<String, Session<S>>) -> Int {
+  var chosen = -1
+  var used = true
+  var oldest = 0
+  for i in 0..states.len() {
+    let touched = states.vals.at(i).touched
+    let has_events = states.vals.at(i).version > 0
+    if chosen < 0 || (used && !has_events) || (used == has_events && touched < oldest) {
+      chosen = i
+      used = has_events
+      oldest = touched
+    }
+  }
+  return chosen
+}
+
 fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Bool {
   let now = now_ms()
   return app.states.with(|states| {
+    if states.contains(id) { return false }
     if states.len() >= app.maximum {
       var expired = List<String>.new()
       for i in 0..states.len() {
@@ -371,7 +394,11 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
       }
       for i in 0..expired.len() { let _ = states.remove(expired.at(i)) }
     }
-    if states.len() >= app.maximum || states.contains(id) { return false }
+    // a full table must not shut new visitors out
+    while states.len() >= app.maximum && states.len() > 0 {
+      let gone = states.keys.at(disposable(states)).clone()
+      let _ = states.remove(gone)
+    }
     states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0 })
     return true
   })

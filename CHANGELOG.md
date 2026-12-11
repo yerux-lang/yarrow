@@ -5,6 +5,8 @@
 - `App.use_websocket()`: live pages pushed over a WebSocket, with server-sent events as the fallback.
 - `yarrow.serve_on` serves on a listener the caller opened; `testing.fetch` and `testing.connect`.
 - The `chat` example uses it.
+- Fixed: once 1024 sessions existed (a crawler is enough), every new visitor got 503 for 30 minutes. The one idle
+  longest now makes room, preferring sessions without events. `App.limit_sessions` sets the number.
 
 ## 0.6.0
 
