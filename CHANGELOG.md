@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.7.0 (waiting for the Yerux release with `std.websocket`)
+## 0.7.0
+
+Needs Yerux 2.1.0 or newer (`std.websocket`).
 
 - `App.use_websocket()`: live pages pushed over a WebSocket, with server-sent events as the fallback.
 - `yarrow.serve_on` serves on a listener the caller opened; `testing.fetch` and `testing.connect`.

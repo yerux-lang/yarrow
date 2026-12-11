@@ -1,7 +1,6 @@
 # WebSocket
 
-`site.use_websocket()` pushes live pages over a WebSocket. It needs a Yerux release with `std.websocket` (after
-2.0.0).
+`site.use_websocket()` pushes live pages over a WebSocket. It needs Yerux 2.1.0 or newer.
 
 ## What goes over it
 

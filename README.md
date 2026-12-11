@@ -6,7 +6,7 @@ events and puts the answer in place; live pages are pushed over server-sent even
 
 ## Install
 
-You need Yerux 2.0.0 or later:
+You need Yerux 2.1.0 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
@@ -138,8 +138,7 @@ committed in between, the answer is 409. See [accounts](examples/accounts/).
 ## WebSocket
 
 `site.use_websocket()` pushes live pages over a WebSocket instead of server-sent events, to which the page falls
-back when it cannot open one. Only pages of your own site, with a session, get a socket. It needs a Yerux release
-with `std.websocket` (after 2.0.0). Test it with `yarrow.serve_on` on port 0, `testing.fetch` and
+back when it cannot open one. Only pages of your own site, with a session, get a socket. It needs Yerux 2.1.0 or newer. Test it with `yarrow.serve_on` on port 0, `testing.fetch` and
 `testing.connect`, as [examples/chat](examples/chat/) does. See [docs/WEBSOCKET.md](docs/WEBSOCKET.md).
 
 ## Parameters, overlays, themes, charts, uploads
@@ -245,8 +244,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 State and announcements live in memory, one process, with at most 1024 sessions (`limit_sessions`): a new visitor
 then takes the place of the one idle longest, preferring sessions that never sent an event. Live pages have exact paths (no parameters). A pushed page replaces its
 whole region, which the script merges into the one shown. Each open live page holds a thread. There is no TLS:
-serve behind a proxy that has it. With Yerux 2.0.0 the idle workers of `std.http.server` poll their queues, so a
-listening server keeps the processor busy even with no visitors: a lower `limit_streams` means fewer of them. Live pages can be pushed over a WebSocket ([docs/WEBSOCKET.md](docs/WEBSOCKET.md)).
+serve behind a proxy that has it. Live pages can be pushed over a WebSocket ([docs/WEBSOCKET.md](docs/WEBSOCKET.md)).
 
 ## Working on it
 
