@@ -193,7 +193,7 @@ every browser. See [examples/panel](examples/panel/).
 | [examples/tareas](examples/tareas/) | reusable components, forms, two routes |
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
-| [examples/chat](examples/chat/) | chat over server-sent events with reactive forms |
+| [examples/chat](examples/chat/) | chat pushed over a WebSocket, with reactive forms |
 
 ## Reference
 
