@@ -125,6 +125,9 @@ impl Node {
     self.attributes.push((name.clone(), value.clone()))
   }
 
+  /// Check an input while it is typed in: its change event is also sent after a pause of 300 ms.
+  fn live(mut self) { self.attributes.push((String.from("data-rx-debounce"), String.from("300"))) }
+
   /// Send `action` when the value of this `input` or `textarea` element changes.
   fn on_change(mut self, action: view String) { self.event = action.clone() }
 }
@@ -214,6 +217,7 @@ fn write_node(out: mut String, n: view Node, depth: Int) {
     attr(out, "name", n.name)
     attr(out, "value", n.value)
     if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
+    for i in 0..n.attributes.len() { attr(out, n.attributes.at(i).0, n.attributes.at(i).1) }
     out.push_str(">")
     return
   }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Links between pages load in place (history, back button, live streams reopened).
+- Live validation: `Form.live()` and `Node.live()` check what is being typed.
+- Shared state between visitors: `yarrow.app_from(routes, seed, secret)` and `State.committed`.
+- New example `kanban` (shared live board, two pages) with tests.
+
 ## 0.3.0
 
 - `ui.element(tag, text)` with `Node.set` and `Node.on_change`, limited to safe tags, attributes and addresses.

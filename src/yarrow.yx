@@ -61,6 +61,10 @@ pub trait State {
 
   /// A line for everyone on this page, asked after a committed event; live pages show it at once.
   fn announce(view self, page: view String, event: view Event) -> Option<String> { return None }
+
+  /// Called after a committed event, outside every lock of yarrow: write to what visitors share here (a
+  /// `Shared<Locked<..>>` field of the state), never in `update`. It runs before the announcement.
+  fn committed(view self, page: view String, event: view Event) {}
 }
 
 enum Display<S> {
@@ -102,6 +106,11 @@ impl < S > Pages<S> {
   }
 }
 
+enum Start<S> {
+  Made(shared fn() -> S),
+  Copied(S),
+}
+
 struct Session<S> { state: S, touched: Int }
 
 // what was announced on a live page
@@ -112,7 +121,7 @@ pub struct Hub { feeds: Shared<Locked<Map<String, Feed>>> }
 
 pub struct App<S> {
   routes: Pages<S>,
-  init: shared fn() -> S,
+  start: Start<S>,
   states: Locked<Map<String,
   Session<S>>>,
   cookie_key: String,
@@ -130,9 +139,19 @@ pub struct App<S> {
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
+  return build<S>(move routes, Start<S>.Made(move init), secret)
+}
+
+/// As `app`, with every new session a clone of `seed`. What the seed holds in a `Shared<..>` is therefore one
+/// thing for all visitors.
+pub fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App<S>, String> {
+  return build<S>(move routes, Start<S>.Copied(move seed), secret)
+}
+
+fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<App<S>, String> {
   if secret.len() < 32 { return Err("the session key needs at least 32 bytes") }
   return Ok(App<S> {
-    routes: move routes, init: move init, states: Locked.new(Map<String, Session<S>>.new()),
+    routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
@@ -214,7 +233,7 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
   return Ok(move info)
 }
 
-enum Updated<S> { Gone, Rejected(String), Value(S, Option<String>) }
+enum Updated<S> { Gone, Rejected(String), Value(S, Option<String>, Bool) }
 
 fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event) -> Updated<S> {
   let now = now_ms()
@@ -234,7 +253,7 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
           states.vals[at].state = move candidate
         }
         states.vals[at].touched = now
-        return Updated<S>.Value(states.vals.at(at).state.clone(), move said)
+        return Updated<S>.Value(states.vals.at(at).state.clone(), move said, commit)
       }
       Err(message) => { return Updated<S>.Rejected(move message) }
     }
@@ -332,7 +351,10 @@ fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Req
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let initial = app.init()
+  let initial = match app.start {
+    Made(init) => { init() }
+    Copied(seed) => { seed.clone() }
+  }
   if !register(app, id, initial) { return server.text(503, "session service unavailable") }
   return show(app, page, id, initial, true)
 }
@@ -350,7 +372,8 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   match change(app, id, page.path, data.event) {
     Updated.Gone => { return server.text(401, "session expired") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
-    Updated.Value(state, said) => {
+    Updated.Value(state, said, committed) => {
+      if committed { state.committed(page.path, data.event) }
       match said {
         Some(line) => {
           let hub = app.hub()

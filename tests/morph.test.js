@@ -96,3 +96,16 @@ console.log('morph: keyed moves, removals and typed input ok');
   assert.strictEqual(field.checked, true);
 }
 console.log('morph: checkboxes ok');
+{
+  const { localTarget } = require('../src/client.js');
+  const link = attributes => new Node('A', attributes);
+  const click = extra => Object.assign({ button: 0, defaultPrevented: false }, extra);
+  assert.strictEqual(localTarget(link({ href: '/totals' }), click()), '/totals');
+  assert.strictEqual(localTarget(link({ href: '//elsewhere.example/x' }), click()), null);
+  assert.strictEqual(localTarget(link({ href: 'https://elsewhere.example/' }), click()), null);
+  assert.strictEqual(localTarget(link({ href: '/a', target: '_blank' }), click()), null);
+  assert.strictEqual(localTarget(link({ href: '/a' }), click({ ctrlKey: true })), null);
+  assert.strictEqual(localTarget(link({ href: '/a' }), click({ button: 1 })), null);
+  assert.strictEqual(localTarget(null, click()), null);
+}
+console.log('navigation: only plain clicks on local links stay in the page');

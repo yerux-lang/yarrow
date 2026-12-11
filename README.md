@@ -100,6 +100,19 @@ Rules: `Required`, `Length(least, most)`, `Email`, `Range(low, high)`, `SameAs(f
 sent back to the browser, `forms.select` accepts only its choices, `Form.refuse(name, problem)` adds your own
 check, `Form.reset()` empties it. A form is a field of your state and derives `Clone`.
 
+## Pages, shared state and live checks
+
+A `ui.link` to another page of the application is loaded in place: the address and the back button work, and a
+live page reopens its stream. Every page of a visitor shares that visitor's state.
+
+For state shared by all visitors, put a `Shared<Locked<..>>` in the state and start the application with
+`yarrow.app_from(routes, seed, secret)`: each session gets a clone of `seed`, with the same shared value in it.
+Read it in the page functions; write it in `State.committed`, which runs after an accepted event and outside
+yarrow's locks (writing it inside `update` does not compile). Return a line from `announce` so that live pages are
+redrawn. The [kanban](examples/kanban/) does exactly this.
+
+`form.live()` (or `node.live()` on an input) checks what is typed after a pause of 300 ms.
+
 ## Widgets
 
 `yarrow.widgets` has ready pieces: `row`, `grid(n)`, `card(title)`, `badge`, `callout(tone, text)`, `divider`,
@@ -131,6 +144,7 @@ every browser. See [examples/panel](examples/panel/).
 | --- | --- |
 | [examples/hola](examples/hola/) | one page, one button |
 | [examples/gallery](examples/gallery/) | every widget, tabs and server-side checks |
+| [examples/kanban](examples/kanban/) | shared live board, two pages, form checked while typing |
 | [examples/tareas](examples/tareas/) | reusable components, forms, two routes |
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
@@ -166,9 +180,9 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
-| State | per-visitor state, component state, validated updates, shared live feed | computed and cached vars, substates, browser storage, mixins |
-| Events | click, change, submit, announce, publish from a thread | event chaining, partial updates while a handler runs, on load, debounce, blur and key events |
-| Pages | several routes, titles, live pages | path parameters, redirects from events, meta tags |
+| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | computed and cached vars, substates, browser storage, mixins |
+| Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook | event chaining, partial updates while a handler runs, on load, blur and key events |
+| Pages | several routes, titles, live pages, navigation without reload | path parameters, redirects from events, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
 | Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, upload, date inputs; rules for the new widgets in `yarrow.forms` |
 | Data | table, badge, callout, progress, keyed lists | sorting and paging, data grid, charts, markdown, icons |
@@ -176,7 +190,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Styling | classes and inline style per node, built-in sheet | themes, dark mode, custom style sheets, Tailwind |
 | Backend | session cookie, event tokens, CSP | database models, custom API routes, auth helpers |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery | CRUD over a database, authentication, charts |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban | CRUD over a database, authentication, charts |
 
 ## Limits
 

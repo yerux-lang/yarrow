@@ -22,7 +22,7 @@ pub enum Rule {
 
 pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule> }
 
-pub struct Form { action: String, fields: List<Field> }
+pub struct Form { action: String, fields: List<Field>, checks_typing: Bool }
 
 derive Clone for Rule
 derive Clone for Field
@@ -60,7 +60,7 @@ pub fn select(name: view String, label: view String, choices: List<String>) -> F
   return move out
 }
 
-pub fn form(action: view String) -> Form { return Form { action: action.clone(), fields: List<Field>.new() } }
+pub fn form(action: view String) -> Form { return Form { action: action.clone(), fields: List<Field>.new(), checks_typing: false } }
 
 impl Field {
   fn rule(self, rule: Rule) -> Field {
@@ -79,6 +79,9 @@ fn email_like(value: view String) -> Bool {
 
 impl Form {
   fn add(mut self, field: Field) { self.fields.push(move field) }
+
+  /// Check text fields while the visitor types (after a pause), not only when they leave them.
+  fn live(mut self) { self.checks_typing = true }
 
   fn index(view self, name: view String) -> Int {
     for i in 0..self.fields.len() {
@@ -192,7 +195,9 @@ impl Form {
       } else if self.fields.at(i).choices.len() > 0 {
         group.append(ui.select(name, self.fields.at(i).choices, self.fields.at(i).value, changes))
       } else {
-        group.append(ui.input(name, self.fields.at(i).value, changes))
+        var box = ui.input(name, self.fields.at(i).value, changes)
+        if self.checks_typing { box.live() }
+        group.append(move box)
       }
       out.append(move group)
       if !self.fields.at(i).error.is_empty() {

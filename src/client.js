@@ -84,8 +84,17 @@
     }
   }
 
+  // The address a click on `anchor` should load in place, or null to leave it to the browser.
+  function localTarget(anchor, event) {
+    if (!anchor || event.defaultPrevented || event.button !== 0) return null;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return null;
+    if (anchor.getAttribute('target') || anchor.hasAttribute('download')) return null;
+    const href = anchor.getAttribute('href') || '';
+    return href.startsWith('/') && !href.startsWith('//') && !href.includes('#') ? href : null;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { morph };
+    module.exports = { morph, localTarget };
     return;
   }
 
@@ -99,10 +108,53 @@
     morph(root, template.content, mode, document.activeElement);
   }
 
-  if (root.hasAttribute('data-rx-live')) {
-    const source = new EventSource(location.pathname);
+  let source = null;
+  let shown = location.pathname;
+
+  function listen() {
+    if (source) source.close();
+    source = null;
+    if (!root.hasAttribute('data-rx-live')) return;
+    source = new EventSource(location.pathname);
     source.addEventListener('render', event => swap(event.data, 'push'));
   }
+
+  const timers = new Map();
+
+  function forget() {
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+  }
+
+  // Shows another page of the application in place of this one.
+  function visit(href, push) {
+    forget();
+    pending = pending.then(async () => {
+      try {
+        const response = await fetch(href, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+        if (!response.ok) throw new Error('not shown');
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const next = page.getElementById('rx-root');
+        if (!next) throw new Error('not a page');
+        if (push) history.pushState(null, '', href);
+        shown = location.pathname;
+        document.title = page.title;
+        status.textContent = '';
+        root.dataset.rxToken = next.dataset.rxToken;
+        root.toggleAttribute('data-rx-live', next.hasAttribute('data-rx-live'));
+        root.replaceChildren(...next.childNodes);
+        listen();
+        if (push) window.scrollTo(0, 0);
+      } catch (_) {
+        location.assign(href);
+      }
+    });
+  }
+
+  listen();
+  window.addEventListener('popstate', () => {
+    if (location.pathname !== shown) visit(location.pathname + location.search, false);
+  });
 
   function send(kind, action, value, form) {
     const fields = form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
@@ -110,11 +162,14 @@
     fields.set('__rx_action', action);
     fields.set('__rx_value', value);
     fields.set('__rx_token', root.dataset.rxToken);
+    const path = location.pathname + location.search;
     pending = pending.then(async () => {
+      // the visitor left the page the event came from
+      if (path !== location.pathname + location.search) return;
       root.setAttribute('aria-busy', 'true');
       status.textContent = '';
       try {
-        const response = await fetch(location.pathname + location.search, { method: 'POST', body: fields, credentials: 'same-origin' });
+        const response = await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
         if (!response.ok) {
           status.textContent = response.status === 401 ? 'Session expired. Reload this page.' : await response.text();
           return;
@@ -128,19 +183,42 @@
     });
   }
 
+  function changed(item) {
+    const value = item.type === 'checkbox' ? (item.checked ? 'on' : '') : item.value;
+    if (item.dataset.rxChange) send('change', item.dataset.rxChange, value, null);
+  }
+
   root.addEventListener('click', event => {
+    const href = localTarget(event.target.closest('a[href]'), event);
+    if (href) {
+      event.preventDefault();
+      visit(href, true);
+      return;
+    }
     const item = event.target.closest('[data-rx-click]');
     if (item) send('click', item.dataset.rxClick, item.dataset.rxValue, null);
   });
   root.addEventListener('change', event => {
     const item = event.target;
-    const value = item.type === 'checkbox' ? (item.checked ? 'on' : '') : item.value;
-    if (item.dataset.rxChange) send('change', item.dataset.rxChange, value, null);
+    clearTimeout(timers.get(item));
+    timers.delete(item);
+    changed(item);
+  });
+  // live fields are checked while the visitor types, once they pause
+  root.addEventListener('input', event => {
+    const item = event.target;
+    if (!item.dataset.rxDebounce) return;
+    clearTimeout(timers.get(item));
+    timers.set(item, setTimeout(() => {
+      timers.delete(item);
+      changed(item);
+    }, Number(item.dataset.rxDebounce)));
   });
   root.addEventListener('submit', event => {
     const form = event.target;
     if (!form.hasAttribute('data-rx-submit')) return;
     event.preventDefault();
+    forget();
     send('submit', form.dataset.rxSubmit, '', form);
   });
 })();

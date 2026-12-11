@@ -1,0 +1,40 @@
+import kanban
+import yarrow
+import yarrow.testing
+import std.http.server
+import std.text
+
+test "visitors share the board and the new card is checked as it is typed" {
+  var app = kanban.application("a secret of at least thirty-two bytes").unwrap()
+  app.live_for(0)
+  let client = server.test_client(move app)
+  var ada = testing.browser()
+  var bob = testing.browser()
+  let first = testing.open(client, ada, "/")
+  assert(text.contains(first.body, "data-rx-debounce=\"300\""))
+  assert(text.contains(first.body, "href=\"/totals\""))
+  let _ = testing.open(client, bob, "/")
+
+  let short = testing.send(client, ada, "/", "change", "draft:title", "__rx_value=ab")
+  assert(text.contains(short.body, "Use 3 to 60 characters."))
+
+  let added = testing.send(client, ada, "/", "submit", "draft", "title=Write+docs")
+  assert(text.contains(added.body, "data-rx-key=\"card-1\""))
+  assert(!text.contains(added.body, "value=\"Write docs\""))
+
+  let seen = testing.open(client, bob, "/")
+  assert(text.contains(seen.body, "Write docs"))
+  let moved = testing.send(client, bob, "/", "click", "forward", "__rx_value=1")
+  assert(text.contains(moved.body, ">Back</button>"))
+  let pushed = testing.listen(client, ada, "/")
+  assert(text.contains(pushed.body, "Write docs"))
+  assert(text.contains(pushed.body, ">Back</button>"))
+
+  // the other page reads the same board, with the same session
+  let totals = testing.open(client, ada, "/totals")
+  assert(text.contains(totals.body, "<td>Doing</td><td>1</td>"))
+
+  assert(testing.send(client, ada, "/", "click", "forward", "__rx_value=x").status == 422)
+  let gone = testing.send(client, ada, "/", "click", "remove", "__rx_value=1")
+  assert(!text.contains(gone.body, "Write docs"))
+}
