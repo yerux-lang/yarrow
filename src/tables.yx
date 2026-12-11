@@ -1,0 +1,153 @@
+// A table the visitor sorts, searches and pages through. The rows are yours (from the state or from shared
+// storage); what the visitor chose is a `Table`, a field of your state:
+//
+//   screen.append(state.people.render("people", headers, rows))        // in the page
+//   if self.people.handle("people", event) { return Ok(true) }         // in update
+import ui
+import yarrow
+import std.sort
+import std.text
+
+pub struct Table { column: Int, descending: Bool, page: Int, size: Int, filter: String }
+
+derive Clone for Table
+
+/// A table of `size` rows a page, unsorted until a header is pressed.
+pub fn table(size: Int) -> Table {
+  return Table { column: -1, descending: false, page: 0, size: if size < 1 { 1 } else { size }, filter: String.new() }
+}
+
+const LONGEST: Int = 100
+
+fn number(value: view String) -> Option<Int> {
+  var out = 0
+  if value.parse_int(out) { return Some(out) }
+  return None
+}
+
+fn cell(rows: view List<List<String>>, row: Int, column: Int) -> String {
+  if column < 0 || column >= rows.at(row).len() { return String.new() }
+  return rows.at(row).at(column).clone()
+}
+
+// a column of numbers is sorted as numbers
+fn numeric(rows: view List<List<String>>, column: Int) -> Bool {
+  for i in 0..rows.len() {
+    let value = cell(rows, i, column)
+    if !value.is_empty() && number(value).is_none() { return false }
+  }
+  return true
+}
+
+fn order(left: view String, right: view String, as_numbers: Bool) -> Int {
+  if as_numbers {
+    let a = number(left).unwrap_or(0)
+    let b = number(right).unwrap_or(0)
+    return if a < b { -1 } else if a > b { 1 } else { 0 }
+  }
+  let a = left.to_lower()
+  let b = right.to_lower()
+  let shorter = if a.len() < b.len() { a.len() } else { b.len() }
+  for i in 0..shorter {
+    if a.byte(i) != b.byte(i) { return if a.byte(i) < b.byte(i) { -1 } else { 1 } }
+  }
+  return if a.len() < b.len() { -1 } else if a.len() > b.len() { 1 } else { 0 }
+}
+
+// the rows that hold the filter text, in the order asked for
+fn chosen(rows: view List<List<String>>, filter: view String, column: Int, descending: Bool) -> List<Int> {
+  let wanted = filter.to_lower()
+  var out = List<Int>.new()
+  for i in 0..rows.len() {
+    var found = wanted.is_empty()
+    for c in 0..rows.at(i).len() {
+      if !found && rows.at(i).at(c).to_lower().contains(wanted) { found = true }
+    }
+    if found { out.push(i) }
+  }
+  if column >= 0 {
+    let as_numbers = numeric(rows, column)
+    let direction = if descending { -1 } else { 1 }
+    sort.stable_by(out, |a, b| direction * order(cell(rows, a, column), cell(rows, b, column), as_numbers))
+  }
+  return move out
+}
+
+impl Table {
+  /// Takes the events of the table drawn under `key`; false when the event is for something else.
+  fn handle(mut self, key: view String, event: view yarrow.Event) -> Bool {
+    let mine = match event.within(key) {
+      Some(inner) => { move inner }
+      None => { return false }
+    }
+    if mine.action.eq("filter") {
+      self.filter = if mine.value.len() > LONGEST { String.new() } else { mine.value.clone() }
+      self.page = 0
+      return true
+    }
+    let n = number(mine.value).unwrap_or(-1)
+    if mine.action.eq("sort") && n >= 0 {
+      self.descending = self.column == n && !self.descending
+      self.column = n
+      self.page = 0
+      return true
+    }
+    if mine.action.eq("page") && n >= 0 {
+      self.page = n
+      return true
+    }
+    return false
+  }
+
+  /// A search box, the page of rows chosen, and the buttons to turn pages. Each row is keyed by its first cell.
+  fn render(view self, key: view String, headers: view List<String>, rows: view List<List<String>>) -> ui.Node {
+    let listed = chosen(rows, self.filter, self.column, self.descending)
+    var pages = (listed.len() + self.size - 1) / self.size
+    if pages < 1 { pages = 1 }
+    let page = if self.page >= pages { pages - 1 } else { self.page }
+
+    var out = ui.stack()
+    var search = ui.input("filter", self.filter, "filter")
+    search.set("aria-label", "Search")
+    search.live()
+    search.keyed("search")
+    out.append(move search)
+
+    var head = ui.element("tr", "")
+    for c in 0..headers.len() {
+      let mark = if self.column != c { "" } else if self.descending { " ▼" } else { " ▲" }
+      var title = ui.element("th", "")
+      if self.column == c { title.set("aria-sort", if self.descending { "descending" } else { "ascending" }) }
+      title.append(ui.button("{headers.at(c)}{mark}", "sort", "{c}"))
+      head.append(move title)
+    }
+    var top = ui.element("thead", "")
+    top.append(move head)
+    var body = ui.element("tbody", "")
+    let first = page * self.size
+    let last = if first + self.size > listed.len() { listed.len() } else { first + self.size }
+    for i in first..last {
+      let row = listed.at(i)
+      var line = ui.element("tr", "")
+      for c in 0..headers.len() { line.append(ui.element("td", cell(rows, row, c))) }
+      line.keyed(cell(rows, row, 0))
+      body.append(move line)
+    }
+    var drawn = ui.element("table", "")
+    drawn.append(move top)
+    drawn.append(move body)
+    drawn.keyed("rows")
+    out.append(move drawn)
+
+    var turn = ui.element("nav", "")
+    if page > 0 { turn.append(ui.button("Previous", "page", "{page - 1}")) }
+    turn.append(ui.element("span", " Page {page + 1} of {pages}, {listed.len()} rows "))
+    if page + 1 < pages { turn.append(ui.button("Next", "page", "{page + 1}")) }
+    turn.keyed("pages")
+    out.append(move turn)
+
+    var scoped = ui.scoped(key, move out)
+    scoped.keyed(key)
+    return move scoped
+  }
+}

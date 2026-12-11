@@ -99,6 +99,8 @@ match self.join.handle(event) {                                // in update
 }
 ```
 
+Fields: `forms.text`, `password`, `select`, `textarea` (10000 bytes), `checkbox` (its value is "on" or "") and
+`date` (`2026-03-31`; days that do not exist are refused).
 Rules: `Required`, `Length(least, most)`, `Email`, `Range(low, high)`, `SameAs(field)`. `forms.password` is never
 sent back to the browser, `forms.select` accepts only its choices, `Form.refuse(name, problem)` adds your own
 check, `Form.reset()` empties it. A form is a field of your state and derives `Clone`.
@@ -173,6 +175,22 @@ For anything else, `ui.element(tag, text)` builds an element of a fixed list of 
 attributes (no event handlers, `style` or unsafe addresses) and `node.on_change(action)` wires an input. Check in
 `update` every value you receive. See the [gallery](examples/gallery/).
 
+## Tables
+
+A table the visitor sorts by pressing a header, searches and pages through. The rows come from you; what the
+visitor chose is a field of the state.
+
+```
+struct State { people: tables.Table, .. }                       // tables.table(20): 20 rows a page
+
+screen.append(state.people.render("people", headers, rows))     // in the page: List<String>, List<List<String>>
+if self.people.handle("people", event) { return Ok(true) }      // in update
+```
+
+Columns of whole numbers sort as numbers, the rest as text without regard to case. The search keeps the rows with
+a cell that holds the text. The whole table is built on the server at each event: for tables of many thousands of
+rows, page them in your own queries. See [examples/directory](examples/directory/).
+
 ## Lists that change
 
 Give each item a key (`row.keyed(id)`). The page script then moves, adds and removes elements instead of
@@ -196,6 +214,7 @@ every browser. See [examples/panel](examples/panel/).
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
 | [examples/chat](examples/chat/) | chat pushed over a WebSocket, with reactive forms |
+| [examples/directory](examples/directory/) | sortable, searchable, paged table; text area, date and checkbox fields |
 
 ## Reference
 
@@ -212,7 +231,8 @@ every browser. See [examples/panel](examples/panel/).
 | `State.announce(page, event)` | optional: a line for everyone on a live page |
 | `App.hub()`, `Hub.publish(path, line)` | announce from outside an event, from any thread |
 | `yarrow.Component`, `mount(key, c)`, `deliver(key, c, event)` | parts with their own state |
-| `yarrow.forms` | `form text password select`, `Field.rule`, `Form.add handle render value error refuse reset` |
+| `yarrow.tables` | `table(size)`, `Table.render(key, headers, rows)`, `Table.handle(key, event)` |
+| `yarrow.forms` | `form text password select textarea checkbox date`, `Field.rule`, `Form.add handle render value error refuse reset` |
 | `Event` | `kind` ("click", "change", "submit"), `action`, `value`, `fields`, `field(name)` |
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
 | `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, with `server.test_client(app)` |
@@ -231,13 +251,13 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook | event chaining, partial updates while a handler runs, on load, blur and key events |
 | Pages | several routes, path parameters, titles, live pages, navigation without reload, redirects from events, guarded pages | parameters on live pages, wildcards, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
-| Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, date inputs, upload progress; rules for the new widgets in `yarrow.forms` |
-| Data | table, badge, callout, progress, bar and line charts, keyed lists | sorting and paging, data grid, richer charts, markdown, icons |
+| Forms | text, password, select, checkbox, date, radio, slider, textarea, validation rules | switch, upload progress; radio and slider in `yarrow.forms` |
+| Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists | editable data grid, richer charts, markdown, icons |
 | Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent | custom style sheets, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts | CRUD over a database |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory | CRUD over a database |
 
 ## Limits
 

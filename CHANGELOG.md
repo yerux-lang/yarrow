@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+
+- `yarrow.tables`: a table the visitor sorts by its headers, searches and pages through.
+- `yarrow.forms`: `textarea`, `checkbox` and `date` fields, with their checks.
+- Example `directory`.
+
 ## 0.7.0
 
 Needs Yerux 2.1.0 or newer (`std.websocket`).

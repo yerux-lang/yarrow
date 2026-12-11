@@ -1,0 +1,81 @@
+// A staff directory: a table to sort, search and page through, and a form with a text area, a date and a box.
+import yarrow
+import yarrow.forms
+import yarrow.tables
+import yarrow.ui
+
+pub struct Person { name: String, team: String, joined: String, notes: String }
+
+derive Clone for Person
+
+pub struct State { people: List<Person>, listing: tables.Table, hire: forms.Form }
+
+derive Clone for State
+
+fn person(name: view String, team: view String, joined: view String) -> Person {
+  return Person { name: name.clone(), team: team.clone(), joined: joined.clone(), notes: String.new() }
+}
+
+pub fn initial() -> State {
+  var people = List<Person>.new()
+  people.push(person("Ana", "Design", "2021-04-12"))
+  people.push(person("Bruno", "Platform", "2019-09-02"))
+  people.push(person("Carla", "Support", "2023-01-23"))
+  people.push(person("Dario", "Platform", "2022-06-15"))
+  people.push(person("Elena", "Design", "2020-11-30"))
+  var hire = forms.form("hire")
+  hire.add(forms.text("name", "Name ").rule(forms.Rule.Required).rule(forms.Rule.Length(2, 40)))
+  var teams = List<String>.new()
+  teams.push(String.from("Design"))
+  teams.push(String.from("Platform"))
+  teams.push(String.from("Support"))
+  hire.add(forms.select("team", "Team ", move teams))
+  hire.add(forms.date("joined", "First day ").rule(forms.Rule.Required))
+  hire.add(forms.textarea("notes", "Notes "))
+  hire.add(forms.checkbox("signed", "The contract is signed").rule(forms.Rule.Required))
+  return State { people: move people, listing: tables.table(4), hire: move hire }
+}
+
+fn home(state: view State) -> ui.Node {
+  var headers = List<String>.new()
+  headers.push(String.from("Name"))
+  headers.push(String.from("Team"))
+  headers.push(String.from("Joined"))
+  var rows = List<List<String>>.new()
+  for i in 0..state.people.len() {
+    var row = List<String>.new()
+    row.push(state.people.at(i).name.clone())
+    row.push(state.people.at(i).team.clone())
+    row.push(state.people.at(i).joined.clone())
+    rows.push(move row)
+  }
+  var screen = ui.stack()
+  screen.append(ui.heading("Directory"))
+  screen.append(state.listing.render("people", headers, rows))
+  screen.append(state.hire.render("Add person"))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if self.listing.handle("people", event) { return Ok(true) }
+    match self.hire.handle(event) {
+      forms.Outcome.Valid => {
+        if self.people.len() >= 200 { return Err("the directory is full") }
+        var added = person(self.hire.value("name"), self.hire.value("team"), self.hire.value("joined"))
+        added.notes = self.hire.value("notes")
+        self.people.push(move added)
+        self.hire.reset()
+      }
+      forms.Outcome.Ignored => { return Err("unknown action") }
+      _ => {}
+    }
+    return Ok(true)
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<State>, String> {
+  var routes = yarrow.pages < State > ()
+  let added = routes.add("/", "Directory", home)?
+  return yarrow.app(move routes, initial, secret)
+}

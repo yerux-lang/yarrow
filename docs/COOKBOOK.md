@@ -8,6 +8,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [What visitors share, pushed live](#what-visitors-share-pushed-live)
 - [Signing in and a guarded page](#signing-in-and-a-guarded-page)
 - [Uploading a file](#uploading-a-file)
+- [A table to sort and search](#a-table-to-sort-and-search)
 
 For WebSocket instead of server-sent events, see [WEBSOCKET.md](WEBSOCKET.md).
 
@@ -285,6 +286,65 @@ test "the file is received" {
   let page = testing.open(client, visitor, "/")
   let sent = testing.upload(client, visitor, "/", "send", "file", "a.txt", "hello")
   assert(sent.body.find("a.txt: 5 bytes") >= 0)
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## A table to sort and search
+
+```yerux
+import yarrow
+import yarrow.tables
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct State { listing: tables.Table }
+derive Clone for State
+
+fn initial() -> State { return State { listing: tables.table(10) } }
+
+fn row(city: view String, people: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(city.clone())
+  out.push(people.clone())
+  return move out
+}
+
+fn home(state: view State) -> ui.Node {
+  var headers = List<String>.new()
+  headers.push(String.from("City"))
+  headers.push(String.from("People"))
+  var rows = List<List<String>>.new()
+  rows.push(row("Quito", "2000000"))
+  rows.push(row("Lima", "10000000"))
+  var screen = ui.stack()
+  screen.append(state.listing.render("cities", headers, rows))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if self.listing.handle("cities", event) { return Ok(true) }
+    return Err("unknown action")
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Cities", home)
+  return yarrow.app(move routes, initial, "a demo secret of at least thirty-two bytes").unwrap()
+}
+
+test "numbers sort as numbers" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  // the second column, ascending
+  let sorted = testing.send(client, visitor, "/", "click", "cities/sort", "__rx_value=1")
+  assert(text.find(sorted.body, "Quito") < text.find(sorted.body, "Lima"))
 }
 
 fn main() { let _ = yarrow.serve(application(), 8000) }

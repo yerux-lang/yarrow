@@ -7,6 +7,7 @@
 //   screen.append(form.render("Sign up"))
 //   match self.signup.handle(event) { forms.Outcome.Valid => { .. self.signup.value("email") .. } _ => {} }
 import ui
+import widgets
 import yarrow
 
 pub enum Rule {
@@ -20,7 +21,7 @@ pub enum Rule {
   SameAs(String),
 }
 
-pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule> }
+pub struct Field { name: String, label: String, value: String, error: String, secret: Bool, choices: List<String>, rules: List<Rule>, kind: Int }
 
 pub struct Form { action: String, fields: List<Field>, checks_typing: Bool }
 
@@ -40,8 +41,13 @@ pub enum Outcome {
   Valid,
 }
 
+const LINE: Int = 0
+const AREA: Int = 1
+const CHECK: Int = 2
+const DATE: Int = 3
+
 fn blank(name: view String, label: view String) -> Field {
-  return Field { name: name.clone(), label: label.clone(), value: String.new(), error: String.new(), secret: false, choices: List<String>.new(), rules: List<Rule>.new() }
+  return Field { name: name.clone(), label: label.clone(), value: String.new(), error: String.new(), secret: false, choices: List<String>.new(), rules: List<Rule>.new(), kind: LINE }
 }
 
 pub fn text(name: view String, label: view String) -> Field { return blank(name, label) }
@@ -60,6 +66,27 @@ pub fn select(name: view String, label: view String, choices: List<String>) -> F
   return move out
 }
 
+/// A text of several lines, up to 10000 bytes.
+pub fn textarea(name: view String, label: view String) -> Field {
+  var out = blank(name, label)
+  out.kind = AREA
+  return move out
+}
+
+/// A box to tick: its value is "on" or "". With `Rule.Required` it must be ticked.
+pub fn checkbox(name: view String, caption: view String) -> Field {
+  var out = blank(name, caption)
+  out.kind = CHECK
+  return move out
+}
+
+/// A day, as `2026-03-31`; anything else is refused.
+pub fn date(name: view String, label: view String) -> Field {
+  var out = blank(name, label)
+  out.kind = DATE
+  return move out
+}
+
 pub fn form(action: view String) -> Form { return Form { action: action.clone(), fields: List<Field>.new(), checks_typing: false } }
 
 impl Field {
@@ -71,6 +98,28 @@ impl Field {
 }
 
 const LONGEST: Int = 1000
+const LONGEST_AREA: Int = 10000
+
+// a day of the calendar written as year-month-day
+fn day_like(value: view String) -> Bool {
+  if value.len() != 10 { return false }
+  for i in 0..10 {
+    let b = value.byte(i)
+    if i == 4 || i == 7 { if b != 45 { return false } } else if b < 48 || b > 57 { return false }
+  }
+  var year = 0
+  var month = 0
+  var day = 0
+  for i in 0..4 { year = year * 10 + value.byte(i) - 48 }
+  for i in 5..7 { month = month * 10 + value.byte(i) - 48 }
+  for i in 8..10 { day = day * 10 + value.byte(i) - 48 }
+  if month < 1 || month > 12 || day < 1 { return false }
+  let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+  let last = if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+  return day <= last
+}
+
+fn longest(kind: Int) -> Int { return if kind == AREA { LONGEST_AREA } else { LONGEST } }
 
 fn email_like(value: view String) -> Bool {
   let at = value.find("@")
@@ -122,7 +171,9 @@ impl Form {
   // what is wrong with field `i`, "" when nothing; the rules after the first broken one are not tried
   fn problem(view self, i: Int) -> String {
     let value = self.fields.at(i).value.clone()
-    if value.len() > LONGEST { return String.from("This is too long.") }
+    if value.len() > longest(self.fields.at(i).kind) { return String.from("This is too long.") }
+    if self.fields.at(i).kind == CHECK && !value.is_empty() && !value.eq("on") { return String.from("Tick the box or leave it.") }
+    if self.fields.at(i).kind == DATE && !value.trim().is_empty() && !day_like(value) { return String.from("Enter a date.") }
     if self.fields.at(i).choices.len() > 0 && !self.fields.at(i).choices.contains(value) { return String.from("Choose one of the list.") }
     let empty = value.trim().is_empty()
     for r in 0..self.fields.at(i).rules.len() {
@@ -147,7 +198,7 @@ impl Form {
 
   fn set(mut self, i: Int, value: view String) {
     var kept = value.clone()
-    if kept.len() > LONGEST + 1 { kept = String.from("{kept.len()} bytes were sent") }
+    if kept.len() > longest(self.fields.at(i).kind) + 1 { kept = String.from("{kept.len()} bytes were sent") }
     self.fields[i].value = move kept
   }
 
@@ -188,9 +239,27 @@ impl Form {
     for i in 0..self.fields.len() {
       let name = self.fields.at(i).name.clone()
       let changes = "{self.action}:{name}"
-      var group = ui.label(self.fields.at(i).label)
+      let kind = self.fields.at(i).kind
+      // a checkbox comes with its own label
+      var group = if kind == CHECK {
+        widgets.checkbox(name, self.fields.at(i).label, self.fields.at(i).value.eq("on"), changes)
+      } else {
+        ui.label(self.fields.at(i).label)
+      }
       group.keyed(name)
-      if self.fields.at(i).secret {
+      if kind == CHECK {
+      } else if kind == AREA {
+        var area = widgets.textarea(name, self.fields.at(i).value, changes)
+        if self.checks_typing { area.live() }
+        group.append(move area)
+      } else if kind == DATE {
+        var day = ui.element("input", "")
+        day.set("type", "date")
+        day.set("name", name)
+        day.set("value", self.fields.at(i).value)
+        day.on_change(changes)
+        group.append(move day)
+      } else if self.fields.at(i).secret {
         group.append(ui.password(name, changes))
       } else if self.fields.at(i).choices.len() > 0 {
         group.append(ui.select(name, self.fields.at(i).choices, self.fields.at(i).value, changes))

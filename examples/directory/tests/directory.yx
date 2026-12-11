@@ -1,0 +1,20 @@
+import yarrow
+import yarrow.testing
+import directory
+import std.http.server
+import std.text
+
+test "people are listed, searched and added" {
+  let client = server.test_client(directory.application("a demo secret, replace it with your own").unwrap())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(text.contains(page.body, "Page 1 of 2, 5 rows"))
+  let found = testing.send(client, visitor, "/", "change", "people/filter", "__rx_value=platform")
+  assert(text.contains(found.body, "Page 1 of 1, 2 rows"))
+  let refused = testing.send(client, visitor, "/", "submit", "hire", "name=Fina&team=Support&joined=2026-02-30")
+  assert(text.contains(refused.body, "Enter a date."))
+  assert(text.contains(refused.body, "This field is required."))
+  let added = testing.send(client, visitor, "/", "submit", "hire", "name=Fina&team=Platform&joined=2026-03-02&signed=on")
+  assert(text.contains(added.body, "<td>Fina</td>"))
+  assert(text.contains(added.body, "3 rows"))
+}
