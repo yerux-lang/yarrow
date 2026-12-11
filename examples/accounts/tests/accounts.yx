@@ -1,0 +1,52 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import members
+
+fn client() -> server.TestClient<yarrow.App<members.Demo>> {
+  var app = members.application("local test session key, not a deployed secret").unwrap()
+  return server.test_client(move app)
+}
+
+test "the private page needs a sign-in, and the session changes with it" {
+  let site = client()
+  var ana = testing.browser()
+  let refused = testing.open(site, ana, "/account")
+  assert(refused.status == 303)
+  assert(testing.follow(ana, refused).eq("/"))
+  let _ = testing.open(site, ana, "/")
+  let before = ana.cookie.clone()
+  let blocked = testing.send(site, ana, "/account", "click", "logout", "")
+  assert(testing.follow(ana, blocked).eq("/"))
+  let created = testing.send(site, ana, "/", "submit", "register", "name=ana&password=correct+horse&again=correct+horse")
+  assert(created.status == 200)
+  var old = testing.browser()
+  old.cookie = before.clone()
+  old.token = ana.token.clone()
+  assert(testing.follow(ana, created).eq("/account"))
+  assert(!ana.cookie.eq(before))
+  let mine = testing.open(site, ana, "/account")
+  assert(mine.body.contains("Signed in as ana."))
+  // the identifier from before signing in is worth nothing
+  assert(testing.send(site, old, "/", "click", "logout", "").status == 401)
+  let out = testing.send(site, ana, "/account", "click", "logout", "")
+  assert(testing.follow(ana, out).eq("/"))
+  assert(testing.open(site, ana, "/account").status == 303)
+}
+
+test "accounts are shared, names are unique and passwords are checked" {
+  let site = client()
+  var first = testing.browser()
+  var second = testing.browser()
+  let _ = testing.open(site, first, "/")
+  let _ = testing.open(site, second, "/")
+  let made = testing.send(site, first, "/", "submit", "register", "name=eva&password=a+long+password&again=a+long+password")
+  assert(testing.follow(first, made).eq("/account"))
+  let taken = testing.send(site, second, "/", "submit", "register", "name=eva&password=another+password&again=another+password")
+  assert(taken.body.contains("That name is taken."))
+  let wrong = testing.send(site, second, "/", "submit", "login", "name=eva&password=not+it+at+all")
+  assert(wrong.body.contains("Wrong name or password."))
+  assert(testing.follow(second, wrong).is_empty())
+  let right = testing.send(site, second, "/", "submit", "login", "name=eva&password=a+long+password")
+  assert(testing.follow(second, right).eq("/account"))
+}

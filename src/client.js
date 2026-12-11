@@ -122,6 +122,10 @@
     if (!root.hasAttribute('data-rx-live')) return;
     source = new EventSource(location.pathname);
     source.addEventListener('render', event => swap(event.data, 'push'));
+    source.addEventListener('goto', event => {
+      source.close();
+      visit(event.data, true);
+    });
   }
 
   const timers = new Map();
@@ -141,7 +145,10 @@
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
         const next = page.getElementById('rx-root');
         if (!next) throw new Error('not a page');
-        if (push) history.pushState(null, '', href);
+        // a guarded page answers with another one
+        const at = response.redirected ? new URL(response.url).pathname : href;
+        if (push) history.pushState(null, '', at);
+        else if (at !== href) history.replaceState(null, '', at);
         shown = location.pathname;
         document.title = page.title;
         status.textContent = '';
@@ -177,11 +184,15 @@
       status.textContent = '';
       try {
         const response = await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
+        const token = response.headers.get('X-Yarrow-Token');
+        if (token) root.dataset.rxToken = token;
         if (!response.ok) {
           status.textContent = response.status === 401 ? 'Session expired. Reload this page.' : await response.text();
           return;
         }
-        swap(await response.text(), kind);
+        const next = response.headers.get('X-Yarrow-Location');
+        if (next) visit(next, true);
+        else swap(await response.text(), kind);
       } catch (_) {
         status.textContent = 'Could not send the event.';
       } finally {

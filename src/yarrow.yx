@@ -76,6 +76,18 @@ pub trait State {
   /// Called after a committed event, outside every lock of yarrow: write to what visitors share here (a
   /// `Shared<Locked<..>>` field of the state), never in `update`. It runs before the announcement.
   fn committed(view self, page: view String, event: view Event) {}
+
+  /// Runs before `update` on a copy of the state and outside yarrow's locks, so this is where to look things up in
+  /// shared storage (`update` cannot: it holds the session lock). Ok(true) says the copy now holds what was found
+  /// and `update` works on it; Ok(false), the default, leaves it unused. Err answers 422.
+  fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String> { return Ok(false) }
+
+  /// Where to take the visitor after a committed event, as after signing in: a path of this application.
+  fn redirect(view self, page: view String, event: view Event) -> Option<String> { return None }
+
+  /// True after an event that changes who the visitor is (signing in or out): the session gets a new identifier,
+  /// so that one planted or seen before is worth nothing.
+  fn renew(view self, page: view String, event: view Event) -> Bool { return false }
 }
 
 /// What the `:name` segments of a page's path took.
@@ -118,7 +130,12 @@ enum Display<S> {
   With(shared fn(view S, view Params) -> ui.Node),
 }
 
-struct Page<S> { path: String, title: String, display: Display<S> }
+enum Guard<S> {
+  Open,
+  Checked(shared fn(view S) -> Option<String>),
+}
+
+struct Page<S> { path: String, title: String, display: Display<S>, guard: Guard<S> }
 
 pub struct Pages<S> { entries: List<Page<S>> }
 
@@ -140,6 +157,18 @@ impl < S > Pages<S> {
     return self.register(path, title, Display<S>.Live(move display))
   }
 
+  /// Protects the page at `path`: while `check` gives a path, the visitor is sent there instead, and the page is
+  /// neither shown, pushed nor sent events.
+  fn guard(mut self, path: view String, check: shared fn(view S) -> Option<String>) -> Result<Bool, String> {
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.eq(path) {
+        self.entries[i].guard = Guard<S>.Checked(move check)
+        return Ok(true)
+      }
+    }
+    return Err("no page to guard: {path}")
+  }
+
   fn register(mut self, path: view String, title: view String, display: Display<S>) -> Result<Bool, String> {
     if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
       return Err("invalid page path")
@@ -147,7 +176,7 @@ impl < S > Pages<S> {
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return Err("duplicate page path: {path}") }
     }
-    self.entries.push(Page<S> { path: path.clone(), title: title.clone(), display: move display })
+    self.entries.push(Page<S> { path: path.clone(), title: title.clone(), display: move display, guard: Guard<S>.Open })
     return Ok(true)
   }
 
@@ -168,7 +197,8 @@ enum Start<S> {
   Copied(S),
 }
 
-struct Session<S> { state: S, touched: Int }
+// `version` counts the committed events
+struct Session<S> { state: S, touched: Int, version: Int }
 
 // what was announced on a live page
 struct Feed { version: Int, lines: List<String> }
@@ -273,18 +303,54 @@ fn cookie<S>(app: view App<S>, req: view server.Request) -> Option<String> {
   return server.signed_session_cookie(req, "yarrow_sid", app.cookie_key)
 }
 
-fn snapshot<S: Clone>(app: view App<S>, id: view String) -> Option<S> {
+struct Held<S> { state: S, version: Int }
+
+fn snapshot<S: Clone>(app: view App<S>, id: view String) -> Option<Held<S>> {
   let now = now_ms()
   return app.states.with(|states| {
     let at = states.find(id)
-    if at < 0 { return Option<S>.None }
+    if at < 0 { return Option<Held<S>>.None }
     if now - states.vals.at(at).touched > app.idle_ms {
       let _ = states.remove(id)
-      return Option<S>.None
+      return Option<Held<S>>.None
     }
     states.vals[at].touched = now
-    return Some(states.vals.at(at).state.clone())
+    return Some(Held<S> { state: states.vals.at(at).state.clone(), version: states.vals.at(at).version })
   })
+}
+
+// moves a session to a new identifier
+fn rotate<S: Clone>(app: view App<S>, id: view String, next: view String) -> Bool {
+  return app.states.with(|states| {
+    let at = states.find(id)
+    if at < 0 || states.contains(next) { return false }
+    let moved = Session<S> { state: states.vals.at(at).state.clone(), touched: states.vals.at(at).touched, version: states.vals.at(at).version }
+    let _ = states.remove(id)
+    states.insert(next.clone(), move moved)
+    return true
+  })
+}
+
+fn denied<S>(page: view Page<S>, state: view S) -> Option<String> {
+  match page.guard {
+    Open => { return None }
+    Checked(check) => { return check(state) }
+  }
+}
+
+// a redirect stays in this application
+fn local(path: view String) -> Bool {
+  if !path.starts_with("/") || path.starts_with("//") || path.contains("\\") { return false }
+  for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return false } }
+  return true
+}
+
+// the answer to an event whose visitor goes elsewhere
+fn leave(to: view String) -> server.Response {
+  if !local(to) { return server.text(500, "invalid redirect") }
+  var answer = server.response(200, "text/html; charset=utf-8", "")
+  server.add_header(answer, "X-Yarrow-Location", to)
+  return move answer
 }
 
 fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Bool {
@@ -298,7 +364,7 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
       for i in 0..expired.len() { let _ = states.remove(expired.at(i)) }
     }
     if states.len() >= app.maximum || states.contains(id) { return false }
-    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now })
+    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0 })
     return true
   })
 }
@@ -357,9 +423,10 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
   return Ok(move info)
 }
 
-enum Updated<S> { Gone, Rejected(String), Value(S, Option<String>, Bool) }
+enum Updated<S> { Gone, Stale, Rejected(String), Value(S, Option<String>, Bool) }
 
-fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>) -> Updated<S> {
+// `prepared` is the copy `prepare` worked on, taken at version `seen`
+fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>, prepared: view Option<S>, seen: Int) -> Updated<S> {
   let now = now_ms()
   return app.states.with(|states| {
     let at = states.find(id)
@@ -368,7 +435,13 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
       let _ = states.remove(id)
       return Updated<S>.Gone
     }
-    var candidate = states.vals.at(at).state.clone()
+    var candidate = match prepared {
+      Some(copy) => {
+        if states.vals.at(at).version != seen { return Updated<S>.Stale }
+        copy.clone()
+      }
+      None => { states.vals.at(at).state.clone() }
+    }
     let outcome = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
     match move outcome {
       Ok(commit) => {
@@ -376,6 +449,7 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
         if commit {
           said = candidate.announce(page, event)
           states.vals[at].state = move candidate
+          states.vals[at].version = states.vals.at(at).version + 1
         }
         states.vals[at].touched = now
         return Updated<S>.Value(states.vals.at(at).state.clone(), move said, commit)
@@ -472,11 +546,25 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
   return move answer
 }
 
+// the page, or the way to another one when it is guarded
+fn visit<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
+  match denied(page, state) {
+    Some(to) => {
+      if !local(to) { return server.text(500, "invalid redirect") }
+      var answer = server.empty(303)
+      server.add_header(answer, "Location", to)
+      if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
+      return move answer
+    }
+    None => { return show(app, page, id, state, new_cookie, path) }
+  }
+}
+
 fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
   match cookie(app, req) {
     Some(id) => {
       match snapshot(app, id) {
-        Some(state) => { return show(app, page, id, state, false, req.path) }
+        Some(held) => { return visit(app, page, id, held.state, false, req.path) }
         None => {}
       }
     }
@@ -491,7 +579,7 @@ fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Req
     Copied(seed) => { seed.clone() }
   }
   if !register(app, id, initial) { return server.text(503, "session service unavailable") }
-  return show(app, page, id, initial, true, req.path)
+  return visit(app, page, id, initial, true, req.path)
 }
 
 fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
@@ -504,8 +592,23 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Err(problem) => { return server.text(400, problem) }
   }
   if !crypto.constant_time_eq(data.token, csrf(app, id)) { return server.text(403, "invalid event token") }
-  match change(app, id, req.path, data.event, data.files) {
+  let held = match snapshot(app, id) {
+    Some(value) => { move value }
+    None => { return server.text(401, "session expired") }
+  }
+  match denied(page, held.state) {
+    Some(to) => { return leave(to) }
+    None => {}
+  }
+  var copy = held.state.clone()
+  var prepared: Option<S> = None
+  match copy.prepare(req.path, data.event) {
+    Ok(used) => { if used { prepared = Some(move copy) } }
+    Err(problem) => { return server.text(422, problem) }
+  }
+  match change(app, id, req.path, data.event, data.files, prepared, held.version) {
     Updated.Gone => { return server.text(401, "session expired") }
+    Updated.Stale => { return server.text(409, "the page changed meanwhile; try again") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
     Updated.Value(state, said, committed) => {
       if committed { state.committed(req.path, data.event) }
@@ -516,9 +619,37 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
         }
         None => {}
       }
-      return server.response(200, "text/html; charset=utf-8", fragment(app, page, state, req.path))
+      return answer_event(app, page, id, state, committed, req.path, data.event)
     }
   }
+}
+
+// what the browser gets after an accepted event: the page again or the way to another, and a new session when asked
+fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, committed: Bool, path: view String, event: view Event) -> server.Response {
+  var session = id.clone()
+  var renewed = false
+  if committed && state.renew(path, event) {
+    match fresh() {
+      Some(next) => {
+        if !rotate(app, id, next) { return server.text(503, "session service unavailable") }
+        session = move next
+        renewed = true
+      }
+      None => { return server.text(503, "session service unavailable") }
+    }
+  }
+  var to: Option<String> = None
+  if committed { to = state.redirect(path, event) }
+  if to.is_none() { to = denied(page, state) }
+  var answer = match to {
+    Some(next) => { leave(next) }
+    None => { server.response(200, "text/html; charset=utf-8", fragment(app, page, state, path)) }
+  }
+  if renewed {
+    server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
+    let _ = server.set_signed_session_cookie(answer, "yarrow_sid", session, app.cookie_key)
+  }
+  return move answer
 }
 
 // sends the page again each time something is announced on it, until the client leaves or the stream is old enough
@@ -532,7 +663,15 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mu
     if version != seen {
       seen = version
       match snapshot(app, id) {
-        Some(state) => { if !out.event("render", fragment(app, page, state, page.path)) { return } }
+        Some(held) => {
+          match denied(page, held.state) {
+            Some(to) => {
+              if local(to) { let sent = out.event("goto", to) }
+              return
+            }
+            None => { if !out.event("render", fragment(app, page, held.state, page.path)) { return } }
+          }
+        }
         None => { return }
       }
     }

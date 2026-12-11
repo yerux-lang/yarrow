@@ -57,3 +57,15 @@ pub fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App
   body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--rx--\r\n")
   return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nContent-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
 }
+
+/// Takes what the answer to an event changed for the visitor (the new session after `State.renew`) and, when it
+/// sends them elsewhere, gives that path; "" otherwise.
+pub fn follow(visitor: mut Browser, answer: view server.Response) -> String {
+  let set = header(answer, "Set-Cookie")
+  if !set.is_empty() { visitor.cookie = set.slice(0, set.find(";")) }
+  let token = header(answer, "X-Yarrow-Token")
+  if !token.is_empty() { visitor.token = move token }
+  let to = header(answer, "X-Yarrow-Location")
+  if !to.is_empty() { return move to }
+  return header(answer, "Location")
+}

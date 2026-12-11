@@ -113,6 +113,25 @@ redrawn. The [kanban](examples/kanban/) does exactly this.
 
 `form.live()` (or `node.live()` on an input) checks what is typed after a pause of 300 ms.
 
+## Signing in
+
+```
+fn need_user(state: view State) -> Option<String> { .. }       // Some("/") while nobody is signed in
+routes.guard("/account", need_user)                            // after routes.add("/account", ..)
+```
+
+A guarded page is neither shown, pushed nor sent events; the visitor is sent to the path the check gives. Three
+optional methods of `State` do the rest:
+
+| | |
+| --- | --- |
+| `prepare(page, event)` | runs before `update`, outside yarrow's locks: read shared storage, check a password |
+| `redirect(page, event)` | the page to show after a committed event |
+| `renew(page, event)` | true on sign-in and sign-out: the session gets a new identifier |
+
+When `prepare` answers `Ok(true)`, `update` works on the copy it filled; if another event of the same session was
+committed in between, the answer is 409. See [accounts](examples/accounts/).
+
 ## Parameters, overlays, themes, charts, uploads
 
 ```
@@ -160,6 +179,7 @@ every browser. See [examples/panel](examples/panel/).
 | Directory | What it shows |
 | --- | --- |
 | [examples/hola](examples/hola/) | one page, one button |
+| [examples/accounts](examples/accounts/) | sign up, sign in and out, a guarded page |
 | [examples/gallery](examples/gallery/) | every widget, tabs and server-side checks |
 | [examples/kanban](examples/kanban/) | shared live board, two pages, form checked while typing |
 | [examples/studio](examples/studio/) | path parameters, modal, charts, theme, file upload |
@@ -186,7 +206,7 @@ every browser. See [examples/panel](examples/panel/).
 | `yarrow.forms` | `form text password select`, `Field.rule`, `Form.add handle render value error refuse reset` |
 | `Event` | `kind` ("click", "change", "submit"), `action`, `value`, `fields`, `field(name)` |
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
-| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `header`, with `server.test_client(app)` |
+| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, with `server.test_client(app)` |
 
 Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
 `HttpOnly`, and the page runs only its own script (a nonce in `Content-Security-Policy`). Authorize actions in
@@ -200,15 +220,15 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | --- | --- | --- |
 | State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
 | Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook | event chaining, partial updates while a handler runs, on load, blur and key events |
-| Pages | several routes, path parameters, titles, live pages, navigation without reload | parameters on live pages, wildcards, redirects from events, meta tags |
+| Pages | several routes, path parameters, titles, live pages, navigation without reload, redirects from events, guarded pages | parameters on live pages, wildcards, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
 | Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, date inputs, upload progress; rules for the new widgets in `yarrow.forms` |
 | Data | table, badge, callout, progress, bar and line charts, keyed lists | sorting and paging, data grid, richer charts, markdown, icons |
 | Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent | custom style sheets, Tailwind |
-| Backend | session cookie, event tokens, CSP | database models, custom API routes, auth helpers |
+| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio | CRUD over a database, authentication |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts | CRUD over a database |
 
 ## Limits
 

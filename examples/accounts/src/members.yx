@@ -1,0 +1,147 @@
+// Sign up, sign in and a private page. The accounts are shared by all visitors (`prepare` reads and writes them,
+// outside yarrow's locks); who is signed in is part of each visitor's session, which is renewed on the way in and
+// out.
+import yarrow
+import yarrow.forms
+import yarrow.ui
+import std.crypto
+
+pub struct Demo {
+  /// name -> password hash
+  accounts: Shared<Locked<Map<String, String>>>,
+  user: String,
+  login: forms.Form,
+  register: forms.Form,
+  /// what `prepare` found for this event: the name that may sign in
+  admitted: String,
+}
+
+derive Clone for Demo
+
+fn seed() -> Demo {
+  var login = forms.form("login")
+  login.add(forms.text("name", "Name ").rule(forms.Rule.Required))
+  login.add(forms.password("password", "Password ").rule(forms.Rule.Required))
+  var register = forms.form("register")
+  register.add(forms.text("name", "New name ").rule(forms.Rule.Required).rule(forms.Rule.Length(3, 20)))
+  register.add(forms.password("password", "New password ").rule(forms.Rule.Required).rule(forms.Rule.Length(8, 64)))
+  register.add(forms.password("again", "Again ").rule(forms.Rule.SameAs("password")))
+  return Demo {
+    accounts: Shared.new(Locked.new(Map<String, String>.new())), user: String.new(), login: move login,
+    register: move register, admitted: String.new(),
+  }
+}
+
+fn stored(accounts: view Shared<Locked<Map<String, String>>>, name: view String) -> String {
+  return accounts.get().with(|all| {
+    let at = all.find(name)
+    if at < 0 { return String.new() }
+    return all.vals.at(at).clone()
+  })
+}
+
+fn create(accounts: view Shared<Locked<Map<String, String>>>, name: view String, hash: view String) -> Bool {
+  return accounts.get().with(|all| {
+    if all.contains(name) { return false }
+    all.insert(String.from(name), String.from(hash))
+    return true
+  })
+}
+
+fn welcome(state: view Demo) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Sign in"))
+  screen.append(state.login.render("Sign in"))
+  screen.append(ui.heading("Or create an account"))
+  screen.append(state.register.render("Create account"))
+  return move screen
+}
+
+fn private(state: view Demo) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Your account"))
+  screen.append(ui.paragraph("Signed in as {state.user}."))
+  screen.append(ui.button("Sign out", "logout", ""))
+  return move screen
+}
+
+fn need_user(state: view Demo) -> Option<String> {
+  if state.user.is_empty() { return Some(String.from("/")) }
+  return None
+}
+
+impl yarrow.State for Demo {
+  fn prepare(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.admitted = String.new()
+    if !event.kind.eq("submit") { return Ok(false) }
+    if event.action.eq("login") {
+      match self.login.handle(event) {
+        Valid => {}
+        _ => { return Ok(true) }
+      }
+      let name = self.login.value("name")
+      let password = self.login.value("password")
+      let hash = stored(self.accounts, name)
+      if hash.is_empty() || !crypto.verify_password(password, hash) {
+        self.login.refuse("password", "Wrong name or password.")
+      } else {
+        self.admitted = move name
+      }
+      return Ok(true)
+    }
+    if event.action.eq("register") {
+      match self.register.handle(event) {
+        Valid => {}
+        _ => { return Ok(true) }
+      }
+      let name = self.register.value("name")
+      let password = self.register.value("password")
+      let hash = match crypto.hash_password(password) {
+        Ok(value) => { move value }
+        Err(_) => { return Err("could not create the account") }
+      }
+      if create(self.accounts, name, hash) { self.admitted = move name } else { self.register.refuse("name", "That name is taken.") }
+      return Ok(true)
+    }
+    return Ok(false)
+  }
+
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.kind.eq("click") && event.action.eq("logout") {
+      self.user = String.new()
+      return Ok(true)
+    }
+    if event.kind.eq("submit") {
+      if !event.action.eq("login") && !event.action.eq("register") { return Err("unknown action") }
+      if !self.admitted.is_empty() {
+        self.user = self.admitted.clone()
+        self.login.reset()
+        self.register.reset()
+      }
+      return Ok(true)
+    }
+    // the forms check each field as it is left
+    self.admitted = String.new()
+    let changed = self.login.handle(event)
+    let also = self.register.handle(event)
+    return Ok(true)
+  }
+
+  fn redirect(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if event.kind.eq("submit") && !self.user.is_empty() { return Some(String.from("/account")) }
+    if event.action.eq("logout") { return Some(String.from("/")) }
+    return None
+  }
+
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool {
+    return event.action.eq("logout") || (event.kind.eq("submit") && !self.user.is_empty())
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<Demo>, String> {
+  var routes = yarrow.pages < Demo > ()
+  let _ = routes.add("/", "Sign in", welcome)?
+  let _ = routes.add("/account", "Your account", private)?
+  let _ = routes.guard("/account", need_user)?
+  return yarrow.app_from(move routes, seed(), secret)
+}

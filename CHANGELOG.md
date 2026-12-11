@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0
+
+- Guarded pages: `Pages.guard(path, check)`.
+- `State.redirect` moves the visitor after an event; `State.renew` gives the session a new identifier on sign-in
+  and sign-out.
+- `State.prepare` runs outside yarrow's locks, for lookups in shared storage.
+- `testing.follow`. New example `accounts`.
+
 ## 0.5.0
 
 - Route parameters: `Pages.add_with("/items/:id", ..)` and `yarrow.params`. `update` now receives the path the
