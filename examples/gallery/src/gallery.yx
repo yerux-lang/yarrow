@@ -1,0 +1,99 @@
+// Every widget on one page, with state behind the interactive ones.
+import yarrow
+import yarrow.ui
+import yarrow.widgets
+
+pub struct State { tab: String, plan: String, notes: String, volume: Int, news: Bool }
+
+derive Clone for State
+
+fn initial() -> State {
+  return State {
+    tab: String.from("Controls"),
+    plan: String.from("free"),
+    notes: String.new(),
+    volume: 3,
+    news: false,
+  }
+}
+
+fn words(a: view String, b: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(a.clone())
+  out.push(b.clone())
+  return move out
+}
+
+fn controls(state: view State) -> ui.Node {
+  var out = widgets.card("Controls")
+  let plans = words("free", "paid")
+  out.append(widgets.radio_group("plan", plans, state.plan, "plan"))
+  out.append(widgets.checkbox("news", "Send me news", state.news, "news"))
+  out.append(widgets.slider("volume", state.volume, 0, 10, "volume"))
+  out.append(widgets.progress(state.volume, 10))
+  out.append(widgets.textarea("notes", state.notes, "notes"))
+  out.append(widgets.badge("{state.plan}, volume {state.volume}"))
+  if state.news { out.append(widgets.callout("info", "You are subscribed.")) }
+  return move out
+}
+
+fn showcase() -> ui.Node {
+  var out = widgets.grid(2)
+  var left = widgets.card("Table")
+  let headers = words("Language", "Year")
+  var rows = List<List<String>>.new()
+  rows.push(words("Lisp", "1958"))
+  rows.push(words("Yerux", "2026"))
+  left.append(widgets.table(headers, rows))
+  var right = widgets.card("Text")
+  right.append(widgets.quote("A page is a function of your state."))
+  right.append(widgets.code_block("fn home(state: view State) -> ui.Node"))
+  let lines = words("rendered on the server", "escaped")
+  right.append(widgets.bullets(lines))
+  var more = widgets.disclosure("Read more")
+  more.append(ui.paragraph("This opens without an event."))
+  right.append(move more)
+  out.append(move left)
+  out.append(move right)
+  return move out
+}
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Gallery"))
+  let titles = words("Controls", "Showcase")
+  screen.append(widgets.tabs(titles, state.tab, "tab"))
+  if state.tab.eq("Controls") { screen.append(controls(state)) } else { screen.append(showcase()) }
+  return move screen
+}
+
+impl yarrow.State for State {
+  // any client can send any action and value: each one is checked
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("tab") {
+      if !event.value.eq("Controls") && !event.value.eq("Showcase") { return Err("unknown tab") }
+      self.tab = event.value.clone()
+    } else if event.action.eq("plan") {
+      if !event.value.eq("free") && !event.value.eq("paid") { return Err("unknown plan") }
+      self.plan = event.value.clone()
+    } else if event.action.eq("news") {
+      self.news = event.value.eq("on")
+    } else if event.action.eq("volume") {
+      var wanted = 0
+      if !event.value.parse_int(wanted) || wanted < 0 || wanted > 10 { return Err("volume goes from 0 to 10") }
+      self.volume = wanted
+    } else if event.action.eq("notes") {
+      if event.value.len() > 500 { return Err("500 bytes at most") }
+      self.notes = event.value.clone()
+    } else {
+      return Err("unknown action")
+    }
+    return Ok(true)
+  }
+}
+
+pub fn application(secret: view String) -> Result<yarrow.App<State>, String> {
+  var routes = yarrow.pages < State > ()
+  let _ = routes.add("/", "Gallery", home)?
+  return yarrow.app(move routes, initial, secret)
+}

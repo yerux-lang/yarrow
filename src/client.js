@@ -10,16 +10,25 @@
       if (live.nodeValue !== next.nodeValue) live.nodeValue = next.nodeValue;
       return;
     }
-    const typedInto = live.nodeName === 'INPUT';
+    const toggle = live.nodeName === 'INPUT' && (live.type === 'checkbox' || live.type === 'radio');
+    const typedInto = !toggle && (live.nodeName === 'INPUT' || live.nodeName === 'TEXTAREA');
     const before = typedInto ? live.defaultValue : null;
+    const wasChecked = toggle && live.hasAttribute('checked');
     for (const attribute of Array.from(live.attributes)) {
       if (!next.hasAttribute(attribute.name)) live.removeAttribute(attribute.name);
     }
     for (const attribute of Array.from(next.attributes)) {
       if (live.getAttribute(attribute.name) !== attribute.value) live.setAttribute(attribute.name, attribute.value);
     }
+    if (toggle) {
+      const checked = next.hasAttribute('checked');
+      if (mode === 'submit' || checked !== wasChecked || (mode === 'change' && live === focused)) live.checked = checked;
+      return;
+    }
     if (typedInto) {
-      const server = next.getAttribute('value') || '';
+      const area = live.nodeName === 'TEXTAREA';
+      const server = area ? next.textContent : next.getAttribute('value') || '';
+      if (area) live.textContent = server;
       const editing = mode === 'change' && live === focused;
       if (mode === 'submit' || (server !== before && !editing)) live.value = server;
       return;
@@ -125,7 +134,8 @@
   });
   root.addEventListener('change', event => {
     const item = event.target;
-    if (item.dataset.rxChange) send('change', item.dataset.rxChange, item.value, null);
+    const value = item.type === 'checkbox' ? (item.checked ? 'on' : '') : item.value;
+    if (item.dataset.rxChange) send('change', item.dataset.rxChange, value, null);
   });
   root.addEventListener('submit', event => {
     const form = event.target;

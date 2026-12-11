@@ -1,0 +1,164 @@
+// yarrow.widgets: ready-made pieces built from `ui.element`. What they show is escaped.
+import ui
+
+fn classed(tag: view String, value: view String, class_name: view String) -> ui.Node {
+  var out = ui.element(tag, value)
+  out.styled(ui.props(class_name, ""))
+  return move out
+}
+
+/// Children side by side, wrapping.
+pub fn row() -> ui.Node { return classed("div", "", "rx-row") }
+
+/// Children in `columns` equal columns.
+pub fn grid(columns: Int) -> ui.Node {
+  var out = ui.element("div", "")
+  out.styled(ui.props("rx-grid", "grid-template-columns:repeat({columns},minmax(0,1fr))"))
+  return move out
+}
+
+/// A bordered section with a title; append its content.
+pub fn card(title: view String) -> ui.Node {
+  var out = classed("section", "", "rx-card")
+  out.append(ui.element("h2", title))
+  return move out
+}
+
+pub fn badge(label: view String) -> ui.Node { return classed("span", label, "rx-badge") }
+
+/// A note that stands out. `tone` is "info", "warning" or "danger"; a danger is announced to screen readers.
+pub fn callout(tone: view String, message: view String) -> ui.Node {
+  let class_name = if tone.eq("warning") { "rx-callout rx-warning" } else if tone.eq("danger") { "rx-callout rx-danger" } else { "rx-callout" }
+  var out = ui.element("div", message)
+  out.styled(ui.props(class_name, ""))
+  let role = if tone.eq("danger") { "alert" } else { "note" }
+  out.set("role", role)
+  return move out
+}
+
+pub fn divider() -> ui.Node { return ui.element("hr", "") }
+
+/// `source` is a local path or an `https://` address. The page's security policy allows no images by default:
+/// see `App.allow_images`.
+pub fn image(source: view String, alternative: view String) -> ui.Node {
+  var out = ui.element("img", "")
+  out.set("src", source)
+  out.set("alt", alternative)
+  return move out
+}
+
+pub fn code_block(source: view String) -> ui.Node {
+  var out = ui.element("pre", "")
+  out.append(ui.element("code", source))
+  return move out
+}
+
+pub fn quote(words: view String) -> ui.Node { return ui.element("blockquote", words) }
+
+pub fn bullets(lines: view List<String>) -> ui.Node {
+  var out = ui.element("ul", "")
+  for i in 0..lines.len() { out.append(ui.element("li", lines.at(i))) }
+  return move out
+}
+
+/// A table with a header row. The first cell of each row keys it, so rows keep their elements when they move.
+pub fn table(headers: view List<String>, rows: view List<List<String>>) -> ui.Node {
+  var head = ui.element("tr", "")
+  for i in 0..headers.len() { head.append(ui.element("th", headers.at(i))) }
+  var top = ui.element("thead", "")
+  top.append(move head)
+  var body = ui.element("tbody", "")
+  for r in 0..rows.len() {
+    var line = ui.element("tr", "")
+    for c in 0..rows.at(r).len() { line.append(ui.element("td", rows.at(r).at(c))) }
+    if rows.at(r).len() > 0 { line.keyed(rows.at(r).at(0)) }
+    body.append(move line)
+  }
+  var out = ui.element("table", "")
+  out.append(move top)
+  out.append(move body)
+  return move out
+}
+
+pub fn progress(value: Int, total: Int) -> ui.Node {
+  var out = ui.element("progress", "")
+  out.set("value", "{value}")
+  out.set("max", "{total}")
+  return move out
+}
+
+/// A section the visitor opens and closes in the browser, without an event.
+pub fn disclosure(summary: view String) -> ui.Node {
+  var out = ui.element("details", "")
+  out.append(ui.element("summary", summary))
+  return move out
+}
+
+/// A multi-line text input; the event value is its text.
+pub fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node {
+  var out = ui.element("textarea", value)
+  out.set("name", name)
+  out.on_change(on_change)
+  return move out
+}
+
+/// The event value is "on" when checked and "" when not; in a form, an unchecked box is not sent.
+pub fn checkbox(name: view String, caption: view String, checked: Bool, on_change: view String) -> ui.Node {
+  var input = ui.element("input", "")
+  input.set("type", "checkbox")
+  input.set("name", name)
+  if checked { input.set("checked", "checked") }
+  input.on_change(on_change)
+  var out = ui.element("label", "")
+  out.append(move input)
+  out.append(ui.text(" {caption}"))
+  return move out
+}
+
+/// One of `choices`; the event value is the one chosen. Use a different `name` for each group on a page.
+pub fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node {
+  var out = row()
+  out.set("role", "radiogroup")
+  for i in 0..choices.len() {
+    var input = ui.element("input", "")
+    input.set("type", "radio")
+    input.set("name", name)
+    input.set("value", choices.at(i))
+    if choices.at(i).eq(selected) { input.set("checked", "checked") }
+    input.on_change(on_change)
+    var one = ui.element("label", "")
+    one.append(move input)
+    one.append(ui.text(" {choices.at(i)}"))
+    out.append(move one)
+  }
+  return move out
+}
+
+/// A range input from `least` to `most`; the event value is the number.
+pub fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node {
+  var out = ui.element("input", "")
+  out.set("type", "range")
+  out.set("name", name)
+  out.set("min", "{least}")
+  out.set("max", "{most}")
+  out.set("value", "{value}")
+  out.on_change(on_change)
+  return move out
+}
+
+/// A row of tabs: choosing one sends `action` with its title. Append the content of `selected` after it.
+pub fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node {
+  var out = row()
+  out.styled(ui.props("rx-row rx-tabs", ""))
+  out.set("role", "tablist")
+  for i in 0..titles.len() {
+    let chosen = if titles.at(i).eq(selected) { "true" } else { "false" }
+    var holder = ui.element("span", "")
+    var press = ui.button(titles.at(i), action, titles.at(i))
+    press.set("aria-selected", chosen)
+    press.set("role", "tab")
+    holder.append(move press)
+    out.append(move holder)
+  }
+  return move out
+}

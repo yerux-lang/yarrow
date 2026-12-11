@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0
+
+- `ui.element(tag, text)` with `Node.set` and `Node.on_change`, limited to safe tags, attributes and addresses.
+- New module `yarrow.widgets`: row, grid, card, badge, callout, divider, image, code block, quote, bullets,
+  table, progress, disclosure, textarea, checkbox, radio group, slider, tabs.
+- The page script handles checkboxes, radios and textareas.
+- `App.allow_images()`.
+- New example `gallery` with tests; README coverage table against Reflex.
+
 ## 0.2.0
 
 - Components with their own state: `Component`, `mount`, `deliver`, `ui.scoped`.

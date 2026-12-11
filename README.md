@@ -100,6 +100,21 @@ Rules: `Required`, `Length(least, most)`, `Email`, `Range(low, high)`, `SameAs(f
 sent back to the browser, `forms.select` accepts only its choices, `Form.refuse(name, problem)` adds your own
 check, `Form.reset()` empties it. A form is a field of your state and derives `Clone`.
 
+## Widgets
+
+`yarrow.widgets` has ready pieces: `row`, `grid(n)`, `card(title)`, `badge`, `callout(tone, text)`, `divider`,
+`image(src, alt)` (call `app.allow_images()`), `code_block`, `quote`, `bullets`, `table(headers, rows)`,
+`progress`, `disclosure(summary)`, `textarea`, `checkbox`, `radio_group`, `slider` and `tabs`.
+
+```
+screen.append(widgets.checkbox("news", "Send me news", state.news, "news"))   // value "on" or ""
+screen.append(widgets.slider("volume", state.volume, 0, 10, "volume"))
+```
+
+For anything else, `ui.element(tag, text)` builds an element of a fixed list of tags; `node.set(name, value)` adds
+attributes (no event handlers, `style` or unsafe addresses) and `node.on_change(action)` wires an input. Check in
+`update` every value you receive. See the [gallery](examples/gallery/).
+
 ## Lists that change
 
 Give each item a key (`row.keyed(id)`). The page script then moves, adds and removes elements instead of
@@ -115,6 +130,7 @@ every browser. See [examples/panel](examples/panel/).
 | Directory | What it shows |
 | --- | --- |
 | [examples/hola](examples/hola/) | one page, one button |
+| [examples/gallery](examples/gallery/) | every widget, tabs and server-side checks |
 | [examples/tareas](examples/tareas/) | reusable components, forms, two routes |
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
@@ -143,6 +159,24 @@ every browser. See [examples/panel](examples/panel/).
 Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
 `HttpOnly`, and the page runs only its own script (a nonce in `Content-Security-Policy`). Authorize actions in
 `update`: any client can send any action name.
+
+## Coverage against Reflex
+
+Inventory: the `reflex` package, its component packages, docs and examples.
+
+| Area | Covered | Pending or not possible yet |
+| --- | --- | --- |
+| State | per-visitor state, component state, validated updates, shared live feed | computed and cached vars, substates, browser storage, mixins |
+| Events | click, change, submit, announce, publish from a thread | event chaining, partial updates while a handler runs, on load, debounce, blur and key events |
+| Pages | several routes, titles, live pages | path parameters, redirects from events, meta tags |
+| Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
+| Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, upload, date inputs; rules for the new widgets in `yarrow.forms` |
+| Data | table, badge, callout, progress, keyed lists | sorting and paging, data grid, charts, markdown, icons |
+| Overlay | disclosure, tabs | dialog, drawer, popover, tooltip, toast, menus |
+| Styling | classes and inline style per node, built-in sheet | themes, dark mode, custom style sheets, Tailwind |
+| Backend | session cookie, event tokens, CSP | database models, custom API routes, auth helpers |
+| Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
+| Examples | hola, tareas, sala, panel, chat, gallery | CRUD over a database, authentication, charts |
 
 ## Limits
 

@@ -77,3 +77,22 @@ const labels = node => node.childNodes.map(child => child.firstChild.nodeValue);
   assert.strictEqual(field.value, 'from the server');
 }
 console.log('morph: keyed moves, removals and typed input ok');
+{
+  const box = checked => {
+    const node = new Node('INPUT', checked ? { checked: 'checked' } : {});
+    node.type = 'checkbox';
+    node.checked = checked;
+    return node;
+  };
+  const wrap = child => new Node('LABEL', {}, [child]);
+  const field = box(false);
+  const live = wrap(field);
+  field.checked = true;
+  morph(live, wrap(box(false)), 'push', null);
+  assert.strictEqual(field.checked, true, 'a push keeps what the visitor ticked');
+  morph(live, wrap(box(false)), 'submit', null);
+  assert.strictEqual(field.checked, false, 'a submit takes what the server says');
+  morph(live, wrap(box(true)), 'push', null);
+  assert.strictEqual(field.checked, true);
+}
+console.log('morph: checkboxes ok');
