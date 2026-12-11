@@ -33,6 +33,12 @@ impl Event {
   }
 }
 
+/// A file a visitor sent. `data` holds its bytes as sent (do not `slice` it); `name` is what the browser said,
+/// without any folder: still never use it as a path.
+pub struct Upload { field: String, name: String, content_type: String, data: String }
+
+derive Clone for Upload
+
 /// A part of a page with its own state: it renders it and handles the events of what it rendered. Keep it as a
 /// field of your state (or of a list in it), so that each visitor has their own.
 pub trait Component {
@@ -59,6 +65,11 @@ pub fn deliver<C: Component>(key: view String, component: mut C, event: view Eve
 pub trait State {
   fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
 
+  /// Called instead of `update` for a submitted form that carries files.
+  fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String> {
+    return Err("this page does not accept files")
+  }
+
   /// A line for everyone on this page, asked after a committed event; live pages show it at once.
   fn announce(view self, page: view String, event: view Event) -> Option<String> { return None }
 
@@ -67,9 +78,44 @@ pub trait State {
   fn committed(view self, page: view String, event: view Event) {}
 }
 
+/// What the `:name` segments of a page's path took.
+pub struct Params { names: List<String>, values: List<String> }
+
+impl Params {
+  /// "" when the path has no such segment.
+  fn get(view self, name: view String) -> String {
+    for i in 0..self.names.len() {
+      if self.names.at(i).eq(name) { return self.values.at(i).clone() }
+    }
+    return String.new()
+  }
+}
+
+/// The parameters of `path` under `pattern` ("/items/:id"); None when it does not match. For `update`, whose
+/// `page` is the path the visitor is on.
+pub fn params(pattern: view String, path: view String) -> Option<Params> {
+  let wanted = pattern.split("/")
+  let given = path.split("/")
+  if wanted.len() != given.len() { return None }
+  var out = Params { names: List<String>.new(), values: List<String>.new() }
+  for i in 0..wanted.len() {
+    let part = String.from(wanted.at(i))
+    let value = String.from(given.at(i))
+    if part.starts_with(":") {
+      if value.is_empty() { return None }
+      out.names.push(part.slice(1, part.len()))
+      out.values.push(move value)
+    } else if !part.eq(value) {
+      return None
+    }
+  }
+  return Some(move out)
+}
+
 enum Display<S> {
   Own(shared fn(view S) -> ui.Node),
   Live(shared fn(view S, view List<String>) -> ui.Node),
+  With(shared fn(view S, view Params) -> ui.Node),
 }
 
 struct Page<S> { path: String, title: String, display: Display<S> }
@@ -83,6 +129,11 @@ impl < S > Pages<S> {
     return self.register(path, title, Display<S>.Own(move display))
   }
 
+  /// A page with `:name` segments: `add_with("/items/:id", ..)`. Its function gets what they took.
+  fn add_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params) -> ui.Node) -> Result<Bool, String> {
+    return self.register(path, title, Display<S>.With(move display))
+  }
+
   /// A page that also shows what everyone on it announced (the second argument) and is pushed to the browser,
   /// over server-sent events, each time something is announced.
   fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String> {
@@ -93,7 +144,9 @@ impl < S > Pages<S> {
     if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
       return Err("invalid page path")
     }
-    if self.find(path) >= 0 { return Err("duplicate page path: {path}") }
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.eq(path) { return Err("duplicate page path: {path}") }
+    }
     self.entries.push(Page<S> { path: path.clone(), title: title.clone(), display: move display })
     return Ok(true)
   }
@@ -101,6 +154,10 @@ impl < S > Pages<S> {
   fn find(view self, path: view String) -> Int {
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return i }
+    }
+    // exact paths win over those with parameters
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.contains(":") && params(self.entries.at(i).path, path).is_some() { return i }
     }
     return -1
   }
@@ -136,16 +193,20 @@ pub struct App<S> {
   stream_ms: Int,
   /// what `img-src` allows; nothing when empty
   images: String,
+  /// style rules of the chosen theme
+  theme: String,
+  /// the largest body of an event, in bytes
+  largest: Int,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
-  return build<S>(move routes, Start<S>.Made(move init), secret)
+  return build < S > (move routes, Start<S>.Made(move init), secret)
 }
 
 /// As `app`, with every new session a clone of `seed`. What the seed holds in a `Shared<..>` is therefore one
 /// thing for all visitors.
 pub fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App<S>, String> {
-  return build<S>(move routes, Start<S>.Copied(move seed), secret)
+  return build < S > (move routes, Start<S>.Copied(move seed), secret)
 }
 
 fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<App<S>, String> {
@@ -155,7 +216,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
-    max_streams: 32, stream_ms: 60000, images: String.new(),
+    max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576,
   })
 }
 
@@ -169,8 +230,39 @@ impl < S > App<S> {
   /// Let pages show images of this site and `https://` ones (none by default).
   fn allow_images(mut self) { self.images = String.from("; img-src 'self' https:") }
 
+  /// Colours of the built-in sheet: `mode` is "light", "dark" or "auto" (follows the system) and `accent` a
+  /// `#rrggbb` colour. False, and nothing changes, for anything else.
+  fn use_theme(mut self, mode: view String, accent: view String) -> Bool {
+    if !mode.eq("light") && !mode.eq("dark") && !mode.eq("auto") { return false }
+    if !hex_colour(accent) { return false }
+    self.theme = theme_rules(mode, accent)
+    return true
+  }
+
+  /// The largest event `serve` reads, uploads included (1 MiB by default; larger ones answer 413).
+  fn max_upload(mut self, bytes: Int) { self.largest = bytes }
+
   /// The way to publish to live pages from outside an event.
   fn hub(view self) -> Hub { return Hub { feeds: self.feeds.clone() } }
+}
+
+fn hex_colour(value: view String) -> Bool {
+  if value.len() != 7 || value.byte(0) != 35 { return false }
+  for i in 1..value.len() {
+    let b = value.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)) { return false }
+  }
+  return true
+}
+
+const LIGHT: String = "--rx-bg:#fff;--rx-fg:#1b1b22;--rx-line:#d6d6de;--rx-soft:#f1f3ff;color-scheme:light"
+const DARK: String = "--rx-bg:#16161c;--rx-fg:#ececf1;--rx-line:#3a3a48;--rx-soft:#23232e;color-scheme:dark"
+
+fn theme_rules(mode: view String, accent: view String) -> String {
+  let base = if mode.eq("dark") { String.from(DARK) } else { String.from(LIGHT) }
+  var out = String.from(":root{{{base};--rx-accent:{accent}}}")
+  if mode.eq("auto") { out.push_str("@media (prefers-color-scheme:dark){{:root{{{DARK}}}}}") }
+  return move out
 }
 
 fn now_ms() -> Int { return time.monotonic_ns() / 1000000 }
@@ -211,11 +303,43 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
   })
 }
 
-struct Payload { event: Event, token: String }
+struct Payload { event: Event, token: String, files: List<Upload> }
+
+// the last segment of a name a browser sent
+fn base_name(name: view String) -> String {
+  var start = 0
+  for i in 0..name.len() {
+    if name.byte(i) == 47 || name.byte(i) == 92 { start = i + 1 }
+  }
+  return name.slice(start, name.len())
+}
+
+// the fields and the files of an event, from either kind of body
+fn sent(req: view server.Request, files: mut List<Upload>) -> Result < List < (String, String) >, String > {
+  let kind = server.header(req, "content-type").unwrap_or(String.new()).to_lower()
+  if !kind.starts_with("multipart/form-data") { return server.form_urlencoded(req) }
+  var out = List < (String, String) >.new()
+  let parts = server.multipart(req, 64)?
+  for i in 0..parts.len() {
+    let name = parts.at(i).name.clone()
+    if parts.at(i).filename.is_empty() {
+      out.push((move name, parts.at(i).data.clone()))
+    } else {
+      files.push(Upload {
+        field: move name,
+        name: base_name(parts.at(i).filename),
+        content_type: parts.at(i).content_type.clone(),
+        data: parts.at(i).data.clone(),
+      })
+    }
+  }
+  return Ok(move out)
+}
 
 fn payload(req: view server.Request) -> Result<Payload, String> {
-  let form = server.form_urlencoded(req)?
-  var info = Payload { event: Event { kind: String.new(), action: String.new(), value: String.new(), fields: List < (String, String) >.new() }, token: String.new() }
+  var files = List<Upload>.new()
+  let form = sent(req, files)?
+  var info = Payload { files: move files, event: Event { kind: String.new(), action: String.new(), value: String.new(), fields: List < (String, String) >.new() }, token: String.new() }
   var seen = List<String>.new()
   for i in 0..form.len() {
     let pair = form.at(i)
@@ -235,7 +359,7 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
 
 enum Updated<S> { Gone, Rejected(String), Value(S, Option<String>, Bool) }
 
-fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event) -> Updated<S> {
+fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>) -> Updated<S> {
   let now = now_ms()
   return app.states.with(|states| {
     let at = states.find(id)
@@ -245,7 +369,8 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
       return Updated<S>.Gone
     }
     var candidate = states.vals.at(at).state.clone()
-    match candidate.update(page, event) {
+    let outcome = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
+    match move outcome {
       Ok(commit) => {
         var said: Option<String> = None
         if commit {
@@ -294,9 +419,11 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   })
 }
 
-fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool) -> String {
+fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, theme: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
-  page.push_str("<style>.rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid #d6d6de;border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:#ececf4;font-size:.85rem}} .rx-callout{{border-left:4px solid #3b5bdb;padding:.5rem .8rem;background:#f1f3ff}} .rx-callout.rx-warning{{border-color:#b7791f;background:#fff8e6}} .rx-callout.rx-danger{{border-color:#a11432;background:#fff0f2}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid #3b5bdb}} table{{border-collapse:collapse}} th,td{{border:1px solid #d6d6de;padding:.3rem .6rem;text-align:left}} pre{{background:#f4f4f8;padding:.75rem;overflow:auto}} img,progress{{max-width:100%}}</style></head>")
+  page.push_str("<style>")
+  page.push_str(theme)
+  page.push_str(".rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}</style></head>")
   let marker = if live { " data-rx-live" } else { "" }
   page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
@@ -311,8 +438,15 @@ fn fresh() -> Option<String> {
   }
 }
 
-fn fragment<S>(app: view App<S>, page: view Page<S>, state: view S) -> String {
+fn fragment<S>(app: view App<S>, page: view Page<S>, state: view S, path: view String) -> String {
   match page.display {
+    With(display) => {
+      let found = match params(page.path, path) {
+        Some(value) => { move value }
+        None => { Params { names: List<String>.new(), values: List<String>.new() } }
+      }
+      return ui.render(display(state, found))
+    }
     Own(display) => { return ui.render(display(state)) }
     Live(display) => { return ui.render(display(state, feed_lines(app, page.path))) }
   }
@@ -322,15 +456,16 @@ fn is_live<S>(page: view Page<S>) -> Bool {
   match page.display {
     Live(_) => { return true }
     Own(_) => { return false }
+    With(_) => { return false }
   }
 }
 
-fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool) -> server.Response {
+fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
   let nonce = match fresh() {
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state), is_live(page))
+  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.theme)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
@@ -341,7 +476,7 @@ fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Req
   match cookie(app, req) {
     Some(id) => {
       match snapshot(app, id) {
-        Some(state) => { return show(app, page, id, state, false) }
+        Some(state) => { return show(app, page, id, state, false, req.path) }
         None => {}
       }
     }
@@ -356,7 +491,7 @@ fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Req
     Copied(seed) => { seed.clone() }
   }
   if !register(app, id, initial) { return server.text(503, "session service unavailable") }
-  return show(app, page, id, initial, true)
+  return show(app, page, id, initial, true, req.path)
 }
 
 fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
@@ -369,11 +504,11 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Err(problem) => { return server.text(400, problem) }
   }
   if !crypto.constant_time_eq(data.token, csrf(app, id)) { return server.text(403, "invalid event token") }
-  match change(app, id, page.path, data.event) {
+  match change(app, id, req.path, data.event, data.files) {
     Updated.Gone => { return server.text(401, "session expired") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
     Updated.Value(state, said, committed) => {
-      if committed { state.committed(page.path, data.event) }
+      if committed { state.committed(req.path, data.event) }
       match said {
         Some(line) => {
           let hub = app.hub()
@@ -381,7 +516,7 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
         }
         None => {}
       }
-      return server.response(200, "text/html; charset=utf-8", fragment(app, page, state))
+      return server.response(200, "text/html; charset=utf-8", fragment(app, page, state, req.path))
     }
   }
 }
@@ -397,7 +532,7 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, out: mu
     if version != seen {
       seen = version
       match snapshot(app, id) {
-        Some(state) => { if !out.event("render", fragment(app, page, state)) { return } }
+        Some(state) => { if !out.event("render", fragment(app, page, state, page.path)) { return } }
         None => { return }
       }
     }
@@ -467,6 +602,7 @@ pub fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int {
   }
   var limits = server.config()
   limits.workers = site.max_streams + 8
+  limits.max_body = site.largest
   let _ = server.serve(listener, Shared.new(move site), limits, server.stop_handle())
   return 0
 }

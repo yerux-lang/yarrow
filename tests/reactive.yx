@@ -19,7 +19,7 @@ impl yarrow.Component for Toggle {
 }
 
 fn event(kind: view String, action: view String, value: view String) -> yarrow.Event {
-  return yarrow.Event { kind: kind.clone(), action: action.clone(), value: value.clone(), fields: List<(String, String)>.new() }
+  return yarrow.Event { kind: kind.clone(), action: action.clone(), value: value.clone(), fields: List < (String, String) >.new() }
 }
 
 test "a mounted component gets only its own actions, under its own names" {

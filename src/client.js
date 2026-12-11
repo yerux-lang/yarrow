@@ -11,6 +11,11 @@
       return;
     }
     const toggle = live.nodeName === 'INPUT' && (live.type === 'checkbox' || live.type === 'radio');
+    // the value of a file chooser cannot be written; keep what the visitor picked
+    if (live.nodeName === 'INPUT' && live.type === 'file') {
+      if (mode === 'submit') live.value = '';
+      return;
+    }
     const typedInto = !toggle && (live.nodeName === 'INPUT' || live.nodeName === 'TEXTAREA');
     const before = typedInto ? live.defaultValue : null;
     const wasChecked = toggle && live.hasAttribute('checked');
@@ -157,7 +162,9 @@
   });
 
   function send(kind, action, value, form) {
-    const fields = form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
+    // a form with a file chooser goes as multipart, any other one urlencoded
+    const files = form && form.querySelector('input[type=file]');
+    const fields = files ? new FormData(form) : form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
     fields.set('__rx_kind', kind);
     fields.set('__rx_action', action);
     fields.set('__rx_value', value);
@@ -213,6 +220,11 @@
       timers.delete(item);
       changed(item);
     }, Number(item.dataset.rxDebounce)));
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const overlay = root.querySelector('[data-rx-escape]');
+    if (overlay) send('click', overlay.dataset.rxEscape, '', null);
   });
   root.addEventListener('submit', event => {
     const form = event.target;

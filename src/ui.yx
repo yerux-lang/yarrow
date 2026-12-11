@@ -18,7 +18,7 @@ pub struct Node {
   /// what identifies the node among its siblings when the page is updated
   key: String,
   /// extra attributes of an `element`
-  attributes: List<(String, String)>,
+  attributes: List < (String, String) >,
 }
 
 fn node(kind: Kind, value: view String, name: view String, event: view String) -> Node {
@@ -30,7 +30,7 @@ fn node(kind: Kind, value: view String, name: view String, event: view String) -
     settings: props("", ""),
     children: List<Node>.new(),
     key: String.new(),
-    attributes: List<(String, String)>.new()
+    attributes: List < (String, String) >.new()
   }
 }
 
@@ -86,7 +86,7 @@ pub fn select(name: view String, choices: view List<String>, selected: view Stri
   return move out
 }
 
-const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea th thead tr ul "
+const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea th thead tr ul svg g rect line polyline circle text title "
 
 /// Any element of a fixed list of HTML tags (no `script`, `style`, `iframe` or `form`), with `value` as its text.
 /// A tag outside the list becomes a `div`. Set its attributes with `Node.set`.
@@ -124,6 +124,9 @@ impl Node {
     if !safe_attribute(name, value) { return }
     self.attributes.push((name.clone(), value.clone()))
   }
+
+  /// Pressing Escape sends `action`, as a click would: how an overlay closes. The first such node of the page wins.
+  fn on_escape(mut self, action: view String) { self.attributes.push((String.from("data-rx-escape"), action.clone())) }
 
   /// Check an input while it is typed in: its change event is also sent after a pause of 300 ms.
   fn live(mut self) { self.attributes.push((String.from("data-rx-debounce"), String.from("300"))) }

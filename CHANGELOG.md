@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- Route parameters: `Pages.add_with("/items/:id", ..)` and `yarrow.params`. `update` now receives the path the
+  visitor is on.
+- Overlays: `widgets.modal`, `widgets.toast`, `Node.on_escape`.
+- Themes: `App.use_theme("light" | "dark" | "auto", "#rrggbb")`.
+- Charts in SVG: `widgets.bar_chart`, `widgets.line_chart`.
+- File upload: `widgets.file_input`, `State.upload`, `App.max_upload`, `testing.upload`.
+- New example `studio` with tests.
+
 ## 0.4.0
 
 - Links between pages load in place (history, back button, live streams reopened).

@@ -1,0 +1,42 @@
+import studio
+import yarrow
+import yarrow.testing
+import std.http.server
+import std.text
+
+test "a file is uploaded, charted, shown on its own page and forgotten after a question" {
+  let client = server.test_client(studio.application("a secret of at least thirty-two bytes").unwrap())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(text.contains(page.body, "type=\"file\""))
+  assert(text.contains(page.body, "prefers-color-scheme:dark"))
+  assert(text.contains(page.body, "--rx-accent:#0b7285"))
+
+  let sent = testing.upload(client, visitor, "/", "send", "file", "C:\\docs\\a.txt", "one\ntwo\n")
+  assert(sent.status == 200)
+  assert(text.contains(sent.body, ">a.txt</a>"))
+  assert(text.contains(sent.body, "8 bytes in all"))
+  assert(text.contains(sent.body, "<rect "))
+
+  let one = testing.open(client, visitor, "/files/0")
+  assert(text.contains(one.body, "2 lines, 8 bytes"))
+  let none = testing.open(client, visitor, "/files/9")
+  assert(text.contains(none.body, "There is no such file."))
+  assert(testing.open(client, visitor, "/files").status == 404)
+
+  let asked = testing.send(client, visitor, "/", "click", "ask", "")
+  assert(text.contains(asked.body, "role=\"dialog\""))
+  assert(text.contains(asked.body, "data-rx-escape=\"cancel\""))
+  let forgotten = testing.send(client, visitor, "/", "click", "forget", "")
+  assert(!text.contains(forgotten.body, "a.txt"))
+  assert(!text.contains(forgotten.body, "role=\"dialog\""))
+
+  assert(testing.upload(client, visitor, "/files/0", "other", "file", "b.txt", "x").status == 422)
+}
+
+test "a theme with anything but a colour is refused" {
+  var site = studio.application("a secret of at least thirty-two bytes").unwrap()
+  assert(!site.use_theme("dark", "red;}}body{{display:none"))
+  assert(!site.use_theme("sepia", "#000000"))
+  assert(site.use_theme("dark", "#AbCdEf"))
+}

@@ -113,6 +113,23 @@ redrawn. The [kanban](examples/kanban/) does exactly this.
 
 `form.live()` (or `node.live()` on an input) checks what is typed after a pause of 300 ms.
 
+## Parameters, overlays, themes, charts, uploads
+
+```
+routes.add_with("/files/:id", "File", file_page)      // fn file_page(state: view State, params: view yarrow.Params)
+screen.append(widgets.modal("Confirm", "cancel", move content))    // its button and Escape send "cancel"
+let ok = site.use_theme("auto", "#0b7285")            // "light", "dark" or "auto"
+screen.append(widgets.bar_chart("Bytes", names, values))
+```
+
+For uploads, put `widgets.file_input("file")` in a `ui.form` and implement `State.upload(page, event, files)`.
+Each `yarrow.Upload` has the field, the file name without folders, the content type and the bytes. Check them:
+the client chooses all of them. `site.max_upload(bytes)` sets the largest event (1 MiB by default).
+
+A computed value is just a method on your state, called while the page is drawn.
+
+See [studio](examples/studio/).
+
 ## Widgets
 
 `yarrow.widgets` has ready pieces: `row`, `grid(n)`, `card(title)`, `badge`, `callout(tone, text)`, `divider`,
@@ -145,6 +162,7 @@ every browser. See [examples/panel](examples/panel/).
 | [examples/hola](examples/hola/) | one page, one button |
 | [examples/gallery](examples/gallery/) | every widget, tabs and server-side checks |
 | [examples/kanban](examples/kanban/) | shared live board, two pages, form checked while typing |
+| [examples/studio](examples/studio/) | path parameters, modal, charts, theme, file upload |
 | [examples/tareas](examples/tareas/) | reusable components, forms, two routes |
 | [examples/sala](examples/sala/) | counter, to-dos, validation, live chat, environment configuration |
 | [examples/panel](examples/panel/) | live dashboard: producer thread, stateful cards, keyed lists |
@@ -180,21 +198,21 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
-| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | computed and cached vars, substates, browser storage, mixins |
+| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
 | Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook | event chaining, partial updates while a handler runs, on load, blur and key events |
-| Pages | several routes, titles, live pages, navigation without reload | path parameters, redirects from events, meta tags |
+| Pages | several routes, path parameters, titles, live pages, navigation without reload | parameters on live pages, wildcards, redirects from events, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
-| Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, upload, date inputs; rules for the new widgets in `yarrow.forms` |
-| Data | table, badge, callout, progress, keyed lists | sorting and paging, data grid, charts, markdown, icons |
-| Overlay | disclosure, tabs | dialog, drawer, popover, tooltip, toast, menus |
-| Styling | classes and inline style per node, built-in sheet | themes, dark mode, custom style sheets, Tailwind |
+| Forms | text, password, select, checkbox, radio, slider, textarea, validation rules | switch, date inputs, upload progress; rules for the new widgets in `yarrow.forms` |
+| Data | table, badge, callout, progress, bar and line charts, keyed lists | sorting and paging, data grid, richer charts, markdown, icons |
+| Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
+| Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent | custom style sheets, Tailwind |
 | Backend | session cookie, event tokens, CSP | database models, custom API routes, auth helpers |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery, kanban | CRUD over a database, authentication, charts |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio | CRUD over a database, authentication |
 
 ## Limits
 
-State and announcements live in memory, one process. Paths are exact (no parameters). A pushed page replaces its
+State and announcements live in memory, one process. Live pages have exact paths (no parameters). A pushed page replaces its
 whole region, which the script merges into the one shown. Each open live page holds a thread. There is no TLS:
 serve behind a proxy that has it. With Yerux 2.0.0 the idle workers of `std.http.server` poll their queues, so a
 listening server keeps the processor busy even with no visitors: a lower `limit_streams` means fewer of them. There is no WebSocket; [docs/WEBSOCKET.md](docs/WEBSOCKET.md) says why and how

@@ -43,3 +43,17 @@ pub fn send<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S
 pub fn listen<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String) -> server.Response {
   return request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nAccept: text/event-stream\r\n\r\n")
 }
+
+/// Submit the form `action` with one file, as the page does.
+pub fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, action: view String, field: view String, name: view String, content: view String) -> server.Response {
+  var body = String.new()
+  var head = List < (String, String) >.new()
+  head.push((String.from("__rx_token"), visitor.token.clone()))
+  head.push((String.from("__rx_kind"), String.from("submit")))
+  head.push((String.from("__rx_action"), action.clone()))
+  for i in 0..head.len() {
+    body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{head.at(i).0}\"\r\n\r\n{head.at(i).1}\r\n")
+  }
+  body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--rx--\r\n")
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nContent-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+}

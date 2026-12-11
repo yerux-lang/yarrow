@@ -162,3 +162,104 @@ pub fn tabs(titles: view List<String>, selected: view String, action: view Strin
   }
   return move out
 }
+
+/// A dialog over the page. Show it while your state says so; `close` is sent by its button and by Escape.
+pub fn modal(title: view String, close: view String, content: ui.Node) -> ui.Node {
+  var dialog = classed("section", "", "rx-dialog")
+  dialog.set("role", "dialog")
+  dialog.set("aria-modal", "true")
+  dialog.set("aria-label", title)
+  dialog.append(ui.element("h2", title))
+  dialog.append(move content)
+  dialog.append(ui.button("Close", close, ""))
+  var out = classed("div", "", "rx-backdrop")
+  out.keyed("modal")
+  out.on_escape(close)
+  out.append(move dialog)
+  return move out
+}
+
+/// A short note in a corner, announced to screen readers.
+pub fn toast(message: view String) -> ui.Node {
+  var out = classed("div", message, "rx-toast")
+  out.set("role", "status")
+  out.keyed("toast")
+  return move out
+}
+
+/// A file chooser for a `ui.form`; the files reach `State.upload` when the form is submitted.
+pub fn file_input(name: view String) -> ui.Node {
+  var out = ui.element("input", "")
+  out.set("type", "file")
+  out.set("name", name)
+  return move out
+}
+
+fn mark(tag: view String, value: view String, attributes: view List < (String, Int) >) -> ui.Node {
+  var out = ui.element(tag, value)
+  for i in 0..attributes.len() { out.set(attributes.at(i).0, "{attributes.at(i).1}") }
+  return move out
+}
+
+fn place(x: Int, y: Int) -> List < (String, Int) > {
+  var out = List < (String, Int) >.new()
+  out.push((String.from("x"), x))
+  out.push((String.from("y"), y))
+  return move out
+}
+
+fn frame(label: view String) -> ui.Node {
+  var out = classed("svg", "", "rx-chart")
+  out.set("viewbox", "0 0 320 160")
+  out.set("role", "img")
+  out.set("aria-label", label)
+  return move out
+}
+
+fn highest(values: view List<Int>) -> Int {
+  var top = 1
+  for i in 0..values.len() {
+    if values.at(i) > top { top = values.at(i) }
+  }
+  return top
+}
+
+/// Bars for non-negative values (a negative one counts as 0), one label under each.
+pub fn bar_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  if values.len() == 0 { return move out }
+  let top = highest(values)
+  let step = 320 / values.len()
+  for i in 0..values.len() {
+    var value = values.at(i)
+    if value < 0 { value = 0 }
+    let height = value * 130 / top
+    var size = place(i * step + 2, 140 - height)
+    var width = step - 4
+    if width < 1 { width = 1 }
+    size.push((String.from("width"), width))
+    size.push((String.from("height"), height))
+    var bar = mark("rect", "", size)
+    bar.append(ui.element("title", "{value}"))
+    out.append(move bar)
+    if i < labels.len() { out.append(mark("text", labels.at(i), place(i * step + 2, 154))) }
+  }
+  return move out
+}
+
+/// A line through non-negative values, left to right.
+pub fn line_chart(label: view String, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  if values.len() < 2 { return move out }
+  let top = highest(values)
+  var points = String.new()
+  for i in 0..values.len() {
+    var value = values.at(i)
+    if value < 0 { value = 0 }
+    points.push_str("{i * 316 / (values.len() - 1) + 2},{150 - value * 140 / top} ")
+  }
+  var line = ui.element("polyline", "")
+  line.set("points", String.from(points.trim()))
+  out.append(move line)
+  return move out
+}

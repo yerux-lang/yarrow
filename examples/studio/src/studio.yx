@@ -1,0 +1,127 @@
+// Route parameters, a modal, charts, a computed value, a theme and file upload in one small app.
+import yarrow
+import yarrow.ui
+import yarrow.widgets
+
+pub struct File { name: String, lines: Int, bytes: Int }
+
+pub struct State { files: List<File>, asking: Bool, note: String }
+
+derive Clone for File
+derive Clone for State
+
+const MOST: Int = 20
+
+// a computed value is a method: it is never out of date
+impl State {
+  fn total(view self) -> Int {
+    var sum = 0
+    for i in 0..self.files.len() { sum = sum + self.files.at(i).bytes }
+    return sum
+  }
+}
+
+fn sizes(state: view State) -> ui.Node {
+  var names = List<String>.new()
+  var values = List<Int>.new()
+  for i in 0..state.files.len() {
+    names.push(state.files.at(i).name.clone())
+    values.push(state.files.at(i).bytes)
+  }
+  var out = widgets.card("Size of each file")
+  out.append(widgets.bar_chart("Bytes per file", names, values))
+  out.append(widgets.line_chart("Bytes in upload order", values))
+  return move out
+}
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Studio"))
+  var form = ui.form("send")
+  form.append(widgets.file_input("file"))
+  form.append(ui.button("Upload", "", ""))
+  screen.append(move form)
+  screen.append(widgets.badge("{state.total()} bytes in all"))
+  for i in 0..state.files.len() {
+    screen.append(ui.link(state.files.at(i).name, "/files/{i}"))
+  }
+  screen.append(sizes(state))
+  if state.files.len() > 0 { screen.append(ui.button("Forget all", "ask", "")) }
+  if state.asking {
+    var question = ui.stack()
+    question.append(ui.paragraph("Forget every file?"))
+    question.append(ui.button("Yes, forget", "forget", ""))
+    screen.append(widgets.modal("Confirm", "cancel", move question))
+  }
+  if !state.note.is_empty() { screen.append(widgets.toast(state.note)) }
+  return move screen
+}
+
+fn file_page(state: view State, params: view yarrow.Params) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.link("All files", "/"))
+  var at = -1
+  let wanted = params.get("id")
+  if wanted.parse_int(at) && at >= 0 && at < state.files.len() {
+    screen.append(ui.heading(state.files.at(at).name))
+    screen.append(ui.paragraph("{state.files.at(at).lines} lines, {state.files.at(at).bytes} bytes"))
+  } else {
+    screen.append(widgets.callout("warning", "There is no such file."))
+  }
+  return move screen
+}
+
+fn count_lines(data: view String) -> Int {
+  var out = 0
+  for i in 0..data.len() {
+    if data.byte(i) == 10 { out = out + 1 }
+  }
+  return out
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.note = String.new()
+    if event.action.eq("ask") {
+      self.asking = true
+    } else if event.action.eq("cancel") {
+      self.asking = false
+    } else if event.action.eq("forget") {
+      self.files.clear()
+      self.asking = false
+      self.note = String.from("Forgotten.")
+    } else if event.action.eq("send") {
+      self.note = String.from("Choose a file first.")
+    } else {
+      return Err("unknown action")
+    }
+    return Ok(true)
+  }
+
+  // only facts about the file are kept: its bytes are dropped with the request
+  fn upload(mut self, page: view String, event: view yarrow.Event, files: view List<yarrow.Upload>) -> Result<Bool, String> {
+    if !event.action.eq("send") { return Err("unknown action") }
+    if self.files.len() + files.len() > MOST { return Err("too many files") }
+    for i in 0..files.len() {
+      self.files.push(File {
+        name: files.at(i).name.clone(),
+        lines: count_lines(files.at(i).data),
+        bytes: files.at(i).data.len(),
+      })
+    }
+    self.note = String.from("Uploaded.")
+    return Ok(true)
+  }
+}
+
+fn initial() -> State { return State { files: List<File>.new(), asking: false, note: String.new() } }
+
+pub fn application(secret: view String) -> Result<yarrow.App<State>, String> {
+  var routes = yarrow.pages < State > ()
+  let _ = routes.add("/", "Studio", home)?
+  let _ = routes.add_with("/files/:id", "File", file_page)?
+  var site = yarrow.app(move routes, initial, secret)?
+  if !site.use_theme("auto", "#0b7285") { return Err("bad theme") }
+  site.max_upload(262144)
+  return Ok(move site)
+}
