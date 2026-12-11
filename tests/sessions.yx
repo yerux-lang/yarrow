@@ -111,3 +111,42 @@ test "the WebSocket handshake honors the guard of a live page" {
   assert(testing.send(site, visitor, "/", "click", "add", "").status == 200)
   assert(site.request(wire).unwrap().status == 101)
 }
+
+test "seeded event actions preserve field decoding and reject blank or oversized actions" {
+  var routes = yarrow.pages<Site>()
+  let _ = routes.add("/", "Clicks", home)
+  let app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  assert(testing.open(site, visitor, "/").status == 200)
+  let bits = ["a", "b", "%20", "%C3%A9", "%2B"]
+  var random = 2731
+  for case_id in 0..512 {
+    var action = String.new()
+    var size = 0
+    for i in 0..(case_id % 80) {
+      random = (random * 48271) % 2147483647
+      let at = random % bits.len()
+      action.push_str(bits.at(at))
+      size = size + 1
+      if at == 3 { size = size + 1 }
+    }
+    let answer = testing.send(site, visitor, "/", "click", action, "field=x")
+    if size > 0 && size <= 64 {
+      assert(answer.status == 200)
+    } else {
+      assert(answer.status == 400)
+    }
+  }
+}
+
+test "multipart events keep binary uploads separate from validated text fields" {
+  var routes = yarrow.pages<Site>()
+  let _ = routes.add("/", "Clicks", home)
+  let app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  assert(testing.open(site, visitor, "/").status == 200)
+  // This state has no upload handler, so a well-formed upload reaches the default 422.
+  assert(testing.upload(site, visitor, "/", "add", "file", "note.txt", "é").status == 422)
+}

@@ -3,6 +3,7 @@ import browser_script
 import ui
 import std.crypto
 import std.hash
+import std.io
 import std.http.server
 import std.websocket
 import std.net
@@ -443,16 +444,23 @@ fn base_name(name: view String) -> String {
   return name.slice(start, name.len())
 }
 
+fn multipart_text(data: view String) -> Result<String, String> {
+  if !io.valid_utf8(data) { return Err("multipart form field must be UTF-8") }
+  return Ok(data.clone())
+}
+
 // the fields and the files of an event, from either kind of body
 fn sent(req: view server.Request, files: mut List<Upload>) -> Result < List < (String, String) >, String > {
-  let kind = server.header(req, "content-type").unwrap_or(String.new()).to_lower()
-  if !kind.starts_with("multipart/form-data") { return server.form_urlencoded(req) }
+  let content_type = server.header(req, "content-type").unwrap_or(String.new())
+  let types = content_type.split(";")
+  let kind = types.at(0).trim().to_lower()
+  if !kind.eq("multipart/form-data") { return server.form_urlencoded(req) }
   var out = List < (String, String) >.new()
   let parts = server.multipart(req, 64)?
   for i in 0..parts.len() {
     let name = parts.at(i).name.clone()
     if parts.at(i).filename.is_empty() {
-      out.push((move name, parts.at(i).data.clone()))
+      out.push((move name, multipart_text(parts.at(i).data)?))
     } else {
       files.push(Upload {
         field: move name,
@@ -969,4 +977,11 @@ test "a page load invalidates events checked against older session state" {
     Updated.Stale => {}
     _ => { assert(false) }
   }
+}
+
+test "the multipart text boundary preserves UTF-8" {
+  assert(multipart_text("café").unwrap().eq("café"))
+  var binary = String.new()
+  binary.push_byte(255)
+  assert(multipart_text(binary).is_err())
 }

@@ -109,3 +109,25 @@ console.log('morph: checkboxes ok');
   assert.strictEqual(localTarget(null, click()), null);
 }
 console.log('navigation: only plain clicks on local links stay in the page');
+
+{
+  let seed = 193;
+  const nextInt = max => {
+    seed = (seed * 48271) % 2147483647;
+    return seed % max;
+  };
+  const generate = () => Array.from({ length: nextInt(24) }, (_, i) => {
+    const key = nextInt(16);
+    return key < 12 ? item(String(key), `item ${i} / ${key}`) : new Node('LI', {}, [text(`plain ${i}`)]);
+  });
+  const snapshot = node => node.childNodes.map(child => [child.getAttribute('data-rx-key'), child.firstChild.nodeValue]);
+  for (let i = 0; i < 1024; i++) {
+    const live = list(generate());
+    const next = list(generate());
+    const wanted = snapshot(next);
+    morph(live, next, 'push', null);
+    assert.deepStrictEqual(snapshot(live), wanted, `case ${i}`);
+    assert.strictEqual(new Set(live.childNodes).size, wanted.length);
+  }
+}
+console.log('morph: 1024 seeded sibling trees');
