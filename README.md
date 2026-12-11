@@ -118,6 +118,25 @@ redrawn. The [kanban](examples/kanban/) does exactly this.
 
 `form.live()` (or `node.live()` on an input) checks what is typed after a pause of 300 ms.
 
+## Loading what a page shows
+
+`State.load(path)` runs when a page is opened, on a copy of the visitor's state and outside yarrow's locks: read
+shared storage or a file there, and answer `Ok(true)` to keep the copy.
+
+```
+fn load(mut self, page: view String) -> Result<Bool, String> {   // in `impl yarrow.State`
+  self.orders = self.store.get().with(|s| s.recent())
+  return Ok(true)
+}
+```
+
+It does not run again for the pushes of a live page, whose display gets the announced lines.
+
+## Your own styles
+
+`site.use_styles("main{{max-width:60rem}} .rx-card{{border-width:2px}}")` adds your rules after the built-in ones
+(a brace in a Yerux string is doubled). Give nodes classes with `node.styled(ui.props(class, style))`.
+
 ## Signing in
 
 ```
@@ -228,7 +247,9 @@ every browser. See [examples/panel](examples/panel/).
 | `App.live_for(ms)` | how long a stream lasts before the browser reconnects (60000); 0 sends once |
 | `yarrow.serve(app, port)` | listens on 127.0.0.1 until stopped |
 | `State.update(page, event)` | `Ok(true)` keeps the change, `Ok(false)` drops it, `Err` answers 422 |
+| `State.load(path)` | optional: fill the state when a page is opened |
 | `State.announce(page, event)` | optional: a line for everyone on a live page |
+| `App.use_styles(css)` | your style rules, after the built-in ones |
 | `App.hub()`, `Hub.publish(path, line)` | announce from outside an event, from any thread |
 | `yarrow.Component`, `mount(key, c)`, `deliver(key, c, event)` | parts with their own state |
 | `yarrow.tables` | `table(size)`, `Table.render(key, headers, rows)`, `Table.handle(key, event)` |
@@ -248,13 +269,13 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
 | State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
-| Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook | event chaining, partial updates while a handler runs, on load, blur and key events |
+| Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook, on load | event chaining, partial updates while a handler runs, blur and key events |
 | Pages | several routes, path parameters, titles, live pages, navigation without reload, redirects from events, guarded pages | parameters on live pages, wildcards, meta tags |
 | Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
 | Forms | text, password, select, checkbox, date, radio, slider, textarea, validation rules | switch, upload progress; radio and slider in `yarrow.forms` |
 | Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists | editable data grid, richer charts, markdown, icons |
 | Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
-| Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent | custom style sheets, Tailwind |
+| Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory | CRUD over a database |

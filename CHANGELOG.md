@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+
+- `State.load(path)`: fill the state when a page is opened.
+- `App.use_styles(css)`: your own style rules.
+
 ## 0.8.0
 
 - `yarrow.tables`: a table the visitor sorts by its headers, searches and pages through.

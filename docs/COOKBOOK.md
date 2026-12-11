@@ -9,6 +9,7 @@ Each recipe is a whole program with its test: copy it into `src/main.yx` of the 
 - [Signing in and a guarded page](#signing-in-and-a-guarded-page)
 - [Uploading a file](#uploading-a-file)
 - [A table to sort and search](#a-table-to-sort-and-search)
+- [Loading when a page opens, with your own styles](#loading-when-a-page-opens-with-your-own-styles)
 
 For WebSocket instead of server-sent events, see [WEBSOCKET.md](WEBSOCKET.md).
 
@@ -345,6 +346,52 @@ test "numbers sort as numbers" {
   // the second column, ascending
   let sorted = testing.send(client, visitor, "/", "click", "cities/sort", "__rx_value=1")
   assert(text.find(sorted.body, "Quito") < text.find(sorted.body, "Lima"))
+}
+
+fn main() { let _ = yarrow.serve(application(), 8000) }
+```
+
+## Loading when a page opens, with your own styles
+
+```yerux
+import yarrow
+import yarrow.testing
+import yarrow.ui
+import std.http.server
+import std.text
+
+struct State { stock: Shared<Locked<Int>>, shown: Int }
+derive Clone for State
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("In stock: {state.shown}"))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> { return Err("nothing here") }
+  fn load(mut self, page: view String) -> Result<Bool, String> {
+    self.shown = self.stock.get().with(|n| n)
+    return Ok(true)
+  }
+}
+
+fn application() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Stock", home)
+  let seed = State { stock: Shared.new(Locked.new(12)), shown: 0 }
+  var site = yarrow.app_from(move routes, move seed, "a demo secret of at least thirty-two bytes").unwrap()
+  let styled = site.use_styles("main p{{font-size:2rem}}")
+  return move site
+}
+
+test "the page shows what was loaded" {
+  let client = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(text.contains(page.body, "In stock: 12"))
+  assert(text.contains(page.body, "main p{{font-size:2rem}}"))
 }
 
 fn main() { let _ = yarrow.serve(application(), 8000) }

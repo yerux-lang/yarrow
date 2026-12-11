@@ -86,6 +86,11 @@ pub trait State {
   /// Where to take the visitor after a committed event, as after signing in: a path of this application.
   fn redirect(view self, page: view String, event: view Event) -> Option<String> { return None }
 
+  /// Called when a page is opened, with the path asked for, on a copy of the state and outside yarrow's locks: read
+  /// from shared storage what the page shows. Ok(true) keeps the changed copy; Ok(false), the default, drops it;
+  /// Err answers 422. It runs before the guard, and not again for the pushes of a live page.
+  fn load(mut self, page: view String) -> Result<Bool, String> { return Ok(false) }
+
   /// True after an event that changes who the visitor is (signing in or out): the session gets a new identifier,
   /// so that one planted or seen before is worth nothing.
   fn renew(view self, page: view String, event: view Event) -> Bool { return false }
@@ -226,6 +231,8 @@ pub struct App<S> {
   images: String,
   /// style rules of the chosen theme
   theme: String,
+  /// style rules of the application, after the built-in ones
+  styles: String,
   /// the largest body of an event, in bytes
   largest: Int,
   /// whether live pages are pushed over a WebSocket rather than server-sent events
@@ -250,7 +257,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
-    max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576,
+    max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
   })
 }
 
@@ -278,6 +285,14 @@ impl < S > App<S> {
     if !mode.eq("light") && !mode.eq("dark") && !mode.eq("auto") { return false }
     if !hex_colour(accent) { return false }
     self.theme = theme_rules(mode, accent)
+    return true
+  }
+
+  /// Your own style rules, put in every page after the built-in ones, so they win. They are code: never put in
+  /// them anything a visitor wrote. False, and nothing changes, if they would close the style element.
+  fn use_styles(mut self, css: view String) -> Bool {
+    if css.to_lower().contains("</style") { return false }
+    self.styles = css.clone()
     return true
   }
 
@@ -528,11 +543,13 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   })
 }
 
-fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String) -> String {
+fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}</style></head>")
+  page.push_str(".rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}")
+  page.push_str(styles)
+  page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
   page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
@@ -574,7 +591,7 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme)
+  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { let _ = server.set_signed_session_cookie(answer, "yarrow_sid", id, app.cookie_key) }
@@ -595,11 +612,27 @@ fn visit<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state:
   }
 }
 
-fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
+// `load` for the page being opened: the state to show, kept in the session unless an event got there first
+fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version: Int, path: view String) -> Result<S, String> {
+  var copy = state.clone()
+  if !copy.load(path)? { return Ok(move state) }
+  app.states.with(|states| {
+    let at = states.find(id)
+    if at >= 0 && states.vals.at(at).version == version { states.vals[at].state = copy.clone() }
+  })
+  return Ok(move copy)
+}
+
+fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
   match cookie(app, req) {
     Some(id) => {
       match snapshot(app, id) {
-        Some(held) => { return visit(app, page, id, held.state, false, req.path) }
+        Some(held) => {
+          match opened(app, id, held.state.clone(), held.version, req.path) {
+            Ok(state) => { return visit(app, page, id, state, false, req.path) }
+            Err(problem) => { return server.text(422, problem) }
+          }
+        }
         None => {}
       }
     }
@@ -614,7 +647,10 @@ fn page_get<S: Clone>(app: view App<S>, page: view Page<S>, req: view server.Req
     Copied(seed) => { seed.clone() }
   }
   if !register(app, id, initial) { return server.text(503, "session service unavailable") }
-  return visit(app, page, id, initial, true, req.path)
+  match opened(app, id, move initial, 0, req.path) {
+    Ok(state) => { return visit(app, page, id, state, true, req.path) }
+    Err(problem) => { return server.text(422, problem) }
+  }
 }
 
 fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
