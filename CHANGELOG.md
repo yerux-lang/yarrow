@@ -1,13 +1,9 @@
 # Changelog
 
-## 1.0.0-rc2
+## 1.0.0
 
 - Validate UTF-8 in multipart event fields and match the multipart media type exactly.
 - Add seeded properties for event actions and the keyed DOM diff.
-
-## 1.0.0-rc1
-
-Release candidate: 1.0.0 follows after a round of fuzzing.
 
 - `forms.radio`, `forms.slider` and `forms.toggle`.
 - `Pages.live_with`: live pages with parameters, each path with its own lines.

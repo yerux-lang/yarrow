@@ -16,7 +16,7 @@ Then depend on this repository from your `yerux.toml`:
 
 ```toml
 [dependencies]
-yarrow = { path = "../yarrow" }
+yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v1.0.0" }
 ```
 
 ## Five minutes
