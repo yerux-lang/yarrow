@@ -1,6 +1,6 @@
 # Getting started
 
-From nothing to a tested page with a button and a form. You need Linux and Yerux 3.1.1 or newer. No C compiler is needed. No JavaScript.
+From nothing to a tested page with a button and a form. You need Linux and Yerux 3.1.1 or newer. No JavaScript.
 
 ## 1. Install Yerux and Yarrow
 
