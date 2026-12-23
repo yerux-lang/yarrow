@@ -319,6 +319,135 @@ pub fn line_chart(label: view String, values: view List<Int>) -> ui.Node {
   return move out
 }
 
+const SLICES: String = "#3b5bdb #0b7285 #e8590c #862e9c #2b8a3e #c2255c #5f3dc4 #868e96"
+
+fn slice_colour(i: Int) -> String {
+  let colours = SLICES.split(" ")
+  return String.from(colours.at(i % colours.len()))
+}
+
+fn paint(tag: view String, value: view String, attributes: view List < (String, Int) >, colours: view List < (String, String) >) -> ui.Node {
+  var out = mark(tag, value, attributes)
+  for i in 0..colours.len() { out.set(colours.at(i).0, colours.at(i).1) }
+  return move out
+}
+
+/// A ring cut in slices in proportion to the non-negative values (a negative one counts as 0), with a legend of
+/// the first 8 labels. Nothing is drawn when the values add up to 0.
+pub fn pie_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  var total = 0
+  for i in 0..values.len() { if values.at(i) > 0 { total = total + values.at(i) } }
+  if total == 0 { return move out }
+  var before = 0
+  for i in 0..values.len() {
+    if values.at(i) <= 0 { continue }
+    var arc = List < (String, Int) >.new()
+    arc.push((String.from("cx"), 80))
+    arc.push((String.from("cy"), 80))
+    arc.push((String.from("r"), 50))
+    arc.push((String.from("pathlength"), total))
+    arc.push((String.from("stroke-width"), 28))
+    var ink = List < (String, String) >.new()
+    ink.push((String.from("fill"), String.from("none")))
+    ink.push((String.from("stroke"), slice_colour(i)))
+    ink.push((String.from("stroke-dasharray"), "{values.at(i)} {total - values.at(i)}"))
+    ink.push((String.from("stroke-dashoffset"), "{0 - before}"))
+    ink.push((String.from("transform"), String.from("rotate(-90 80 80)")))
+    var slice = paint("circle", "", arc, ink)
+    slice.append(ui.element("title", "{label_at(labels, i)}: {values.at(i)}"))
+    out.append(move slice)
+    before = before + values.at(i)
+  }
+  for i in 0..values.len() {
+    if i >= 8 || i >= labels.len() { break }
+    var square = List < (String, Int) >.new()
+    square.push((String.from("x"), 170))
+    square.push((String.from("y"), 20 + i * 16))
+    square.push((String.from("width"), 10))
+    square.push((String.from("height"), 10))
+    var ink = List < (String, String) >.new()
+    ink.push((String.from("fill"), slice_colour(i)))
+    ink.push((String.from("stroke"), String.from("none")))
+    out.append(paint("rect", "", square, ink))
+    out.append(mark("text", "{labels.at(i)} ({values.at(i)})", place(186, 29 + i * 16)))
+  }
+  return move out
+}
+
+fn label_at(labels: view List<String>, i: Int) -> String {
+  if i < labels.len() { return labels.at(i).clone() }
+  return "{i + 1}"
+}
+
+/// As `line_chart`, with the area under the line filled.
+pub fn area_chart(label: view String, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  if values.len() < 2 { return move out }
+  let top = highest(values)
+  var points = String.new()
+  for i in 0..values.len() {
+    var value = values.at(i)
+    if value < 0 { value = 0 }
+    points.push_str("{i * 316 / (values.len() - 1) + 2},{150 - value * 140 / top} ")
+  }
+  var fill = ui.element("polygon", "")
+  fill.set("points", "2,150 {points}318,150")
+  fill.set("fill-opacity", "0.2")
+  fill.set("stroke", "none")
+  out.append(move fill)
+  var line = ui.element("polyline", "")
+  line.set("points", String.from(points.trim()))
+  out.append(move line)
+  return move out
+}
+
+fn glyph(name: view String) -> String {
+  if name.eq("check") { return String.from("M4 12l5 5L20 6") }
+  if name.eq("cross") { return String.from("M6 6l12 12M18 6L6 18") }
+  if name.eq("plus") { return String.from("M12 5v14M5 12h14") }
+  if name.eq("minus") { return String.from("M5 12h14") }
+  if name.eq("search") { return String.from("M10 4a6 6 0 1 0 .01 0zM15 15l5 5") }
+  if name.eq("menu") { return String.from("M4 6h16M4 12h16M4 18h16") }
+  if name.eq("user") { return String.from("M12 4a4 4 0 1 0 .01 0zM4 21c0-4 4-6 8-6s8 2 8 6") }
+  if name.eq("trash") { return String.from("M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13") }
+  if name.eq("edit") { return String.from("M4 20l1-5L16 4l4 4L9 19z") }
+  if name.eq("home") { return String.from("M4 11l8-7 8 7v9H4z") }
+  if name.eq("arrow-right") { return String.from("M4 12h16M14 6l6 6-6 6") }
+  if name.eq("arrow-left") { return String.from("M20 12H4M10 6l-6 6 6 6") }
+  if name.eq("info") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 11v6M12 7.5v.5") }
+  if name.eq("warning") { return String.from("M12 3l10 18H2zM12 10v5M12 18v.5") }
+  if name.eq("star") { return String.from("M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8 6.1 21l1.2-6.5L2.5 9.9 9.1 9z") }
+  return String.new()
+}
+
+/// A small icon as inline SVG that takes the colour of the text around it. `name` is one of check, cross, plus,
+/// minus, search, menu, user, trash, edit, home, arrow-right, arrow-left, info, warning, star; any other gives an
+/// empty span. With a `description` it is read by screen readers; with "" it is decoration and hidden from them.
+pub fn icon(name: view String, description: view String) -> ui.Node {
+  let shape = glyph(name)
+  if shape.is_empty() { return classed("span", "", "rx-icon") }
+  var out = classed("svg", "", "rx-icon")
+  out.set("viewbox", "0 0 24 24")
+  if description.is_empty() { out.set("aria-hidden", "true") } else {
+    out.set("role", "img")
+    out.set("aria-label", description)
+  }
+  var path = ui.element("path", "")
+  path.set("d", shape)
+  out.append(move path)
+  return move out
+}
+
+/// `content` shown in the "light" or "dark" colours whatever the theme of the application: a switch for the
+/// visitor is a field of your state that you pass here. Any other mode leaves the theme as it is.
+pub fn theme_scope(mode: view String, content: ui.Node) -> ui.Node {
+  var out = classed("div", "", "rx-scope")
+  if mode.eq("light") || mode.eq("dark") { out.set("data-theme", mode) }
+  out.append(move content)
+  return move out
+}
+
 const LONGEST_MARKED: Int = 8000
 
 // where `mark` next appears in `line` from `from`, -1 when it does not

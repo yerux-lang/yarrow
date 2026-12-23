@@ -192,6 +192,29 @@ arrows; the value is the element's text), `node.on_blur(action)` does the same w
 Keys are not sent while an input method is composing text. `routes.describe("/", "What this page is")` adds a
 `meta` description to the head of the page. Every answer carries `Referrer-Policy: no-referrer`.
 
+## Chained events, unknown paths, safe uploads
+
+```
+fn then(view self, page: view String, event: view yarrow.Event) -> Option<String> {   // in impl yarrow.State
+  if event.action.eq("save") { return Some(String.from("reload")) }                      // then "reload" runs, as a click
+  return None
+}
+routes.add_with("/docs/*path", "Docs", docs)       // the last segment takes the rest: params.get("path") is "a/b/c"
+routes.missing("Not found", not_found)             // shown with status 404, without taking a session
+if !file.accepts(kinds, 1000000) { return Err("not an accepted file") }   // kind(): by its bytes, not its name
+let stored = file.safe_name()                       // letters, digits . - _ only, at most 64 bytes
+```
+
+`then` is asked after each committed update, at most 4 times, on the same copy of the state: if any step fails or
+drops the change, the whole chain is dropped. `Upload.kind()` says "png", "jpeg", "gif", "webp", "pdf", "text" or
+"unknown" from the first bytes. A `*` segment is never checked: do not turn it into a file name.
+Events carry at most 128 fields and 8192 bytes of value, and a published line is cut to 4096 bytes.
+`widgets.pie_chart(label, names, values)` and `area_chart(label, values)` complete the charts;
+`widgets.icon(name, description)` draws one of 15 small icons (`check`, `cross`, `plus`, `minus`, `search`, `menu`,
+`user`, `trash`, `edit`, `home`, `arrow-right`, `arrow-left`, `info`, `warning`, `star`);
+`widgets.theme_scope("dark", content)` shows part of a page in the other colours, for a switch that you keep in
+your state.
+
 ## Widgets
 
 `yarrow.widgets` has ready pieces: `row`, `grid(n)`, `card(title)`, `badge`, `callout(tone, text)`, `divider`,
@@ -275,6 +298,8 @@ every browser. See [examples/panel](examples/panel/).
 | `App.live_for(ms)` | how long a stream lasts before the browser reconnects (60000); 0 sends once |
 | `yarrow.serve(app, port)` | listens on 127.0.0.1 until stopped |
 | `State.update(page, event)` | `Ok(true)` keeps the change, `Ok(false)` drops it, `Err` answers 422 |
+| `State.then(page, event)` | optional: the action to run next on the same copy (at most 4 in a chain) |
+| `Pages.missing(title, display)` | the page for unknown paths, status 404 |
 | `State.load(path)` | optional: fill the state when a page is opened |
 | `State.announce(page, event)` | optional: a line for everyone on a live page |
 | `App.use_styles(css)` | your style rules, after the built-in ones |
@@ -296,14 +321,14 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
-| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
-| Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load | event chaining, partial updates while a handler runs |
-| Pages | several routes, path parameters (live pages too), titles, descriptions, live pages, navigation without reload, redirects from events, guarded pages | wildcards |
+| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors, event chaining (`then`) | cached vars, substates, browser storage, mixins |
+| Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load | partial updates while a handler runs |
+| Pages | several routes, path parameters and wildcards (live pages too), a 404 page, titles, descriptions, live pages, navigation without reload, redirects from events, guarded pages | query strings |
 | Layout and text | stack, row, grid, responsive grid, card, headings, quote, code, lists, divider, spacer | breakpoints |
-| Forms | text, password, select, checkbox, switch, date, radio, slider, textarea, validation rules | upload progress |
-| Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists, markdown | editable data grid, richer charts, icons |
+| Forms | text, password, select, checkbox, switch, date, radio, slider, textarea, validation rules, uploads checked by their bytes | upload progress |
+| Data | table (sorting, search, paging), badge, callout, progress, bar, line, area and pie charts, icons, keyed lists, markdown | editable data grid |
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
-| Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, your own style rules | style sheets served as files, Tailwind |
+| Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk | CRUD over a database |

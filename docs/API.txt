@@ -77,6 +77,7 @@ ui: fn stack() -> Node
 ui: fn text(value: view String) -> Node
 ui: struct Node
 ui: struct Props
+widgets: fn area_chart(label: view String, values: view List<Int>) -> ui.Node
 widgets: fn badge(label: view String) -> ui.Node
 widgets: fn bar_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 widgets: fn bullets(lines: view List<String>) -> ui.Node
@@ -90,11 +91,13 @@ widgets: fn drawer(title: view String, close: view String, content: ui.Node) -> 
 widgets: fn file_input(name: view String) -> ui.Node
 widgets: fn grid(columns: Int) -> ui.Node
 widgets: fn grid_auto(least: Int) -> ui.Node
+widgets: fn icon(name: view String, description: view String) -> ui.Node
 widgets: fn image(source: view String, alternative: view String) -> ui.Node
 widgets: fn line_chart(label: view String, values: view List<Int>) -> ui.Node
 widgets: fn markdown(source: view String) -> ui.Node
 widgets: fn menu(caption: view String) -> ui.Node
 widgets: fn modal(title: view String, close: view String, content: ui.Node) -> ui.Node
+widgets: fn pie_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 widgets: fn progress(value: Int, total: Int) -> ui.Node
 widgets: fn quote(words: view String) -> ui.Node
 widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
@@ -104,6 +107,7 @@ widgets: fn spacer(size: Int) -> ui.Node
 widgets: fn table(headers: view List<String>, rows: view List<List<String>>) -> ui.Node
 widgets: fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node
 widgets: fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node
+widgets: fn theme_scope(mode: view String, content: ui.Node) -> ui.Node
 widgets: fn toast(message: view String) -> ui.Node
 widgets: fn tooltip(content: ui.Node, text: view String) -> ui.Node
 yarrow: App.fn allow_images(mut self)
@@ -127,6 +131,7 @@ yarrow: Pages.fn describe(mut self, path: view String, text: view String) -> Res
 yarrow: Pages.fn guard(mut self, path: view String, check: shared fn(view S) -> Option<String>) -> Result<Bool, String>
 yarrow: Pages.fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String>
 yarrow: Pages.fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String>
+yarrow: Pages.fn missing(mut self, title: view String, display: shared fn(view S) -> ui.Node)
 yarrow: Params.fn get(view self, name: view String) -> String
 yarrow: State.fn announce(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn committed(view self, page: view String, event: view Event)
@@ -134,8 +139,12 @@ yarrow: State.fn load(mut self, page: view String) -> Result<Bool, String>
 yarrow: State.fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn redirect(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn renew(view self, page: view String, event: view Event) -> Bool
+yarrow: State.fn then(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String>
+yarrow: Upload.fn accepts(view self, kinds: view List<String>, largest: Int) -> Bool
+yarrow: Upload.fn kind(view self) -> String
+yarrow: Upload.fn safe_name(view self) -> String
 yarrow: fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String>
 yarrow: fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App<S>, String>
 yarrow: fn deliver<C: Component>(key: view String, component: mut C, event: view Event) -> Option<Result<Bool, String>>

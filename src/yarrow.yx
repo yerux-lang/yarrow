@@ -41,6 +41,51 @@ pub struct Upload { field: String, name: String, content_type: String, data: Str
 
 derive Clone for Upload
 
+impl Upload {
+  /// What the bytes are, judged by their first bytes and never by the name or the type the browser said: "png",
+  /// "jpeg", "gif", "webp", "pdf", "text" (valid UTF-8 without control characters) or "unknown".
+  fn kind(view self) -> String { return sniff(self.data) }
+
+  /// True when the bytes are one of `kinds` (see `kind`) and at most `largest` bytes.
+  fn accepts(view self, kinds: view List<String>, largest: Int) -> Bool {
+    return self.data.len() <= largest && kinds.contains(self.kind())
+  }
+
+  /// A name fit to store under: letters, digits, `.`, `-` and `_` only (anything else becomes `_`), at most 64
+  /// bytes, never starting with a dot; "file" when nothing is left.
+  fn safe_name(view self) -> String {
+    var out = String.new()
+    for i in 0..self.name.len() {
+      if out.len() >= 64 { break }
+      let b = self.name.byte(i)
+      let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46
+      if !plain { out.push_byte(95) } else if b == 46 && out.is_empty() { out.push_byte(95) } else { out.push_byte(b) }
+    }
+    if out.is_empty() { return String.from("file") }
+    return move out
+  }
+}
+
+fn sniff(d: view String) -> String {
+  if starts_with_bytes(d, 137, 80, 78, 71) { return String.from("png") }
+  if d.len() >= 3 && d.byte(0) == 255 && d.byte(1) == 216 && d.byte(2) == 255 { return String.from("jpeg") }
+  if starts_with_bytes(d, 71, 73, 70, 56) { return String.from("gif") }
+  if starts_with_bytes(d, 37, 80, 68, 70) { return String.from("pdf") }
+  if d.len() >= 12 && starts_with_bytes(d, 82, 73, 70, 70) && d.byte(8) == 87 && d.byte(9) == 69 && d.byte(10) == 66 && d.byte(11) == 80 { return String.from("webp") }
+  if d.len() > 0 && io.valid_utf8(d) {
+    for i in 0..d.len() {
+      let b = d.byte(i)
+      if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { return String.from("unknown") }
+    }
+    return String.from("text")
+  }
+  return String.from("unknown")
+}
+
+fn starts_with_bytes(data: view String, a: Int, b: Int, c: Int, d: Int) -> Bool {
+  return data.len() >= 4 && data.byte(0) == a && data.byte(1) == b && data.byte(2) == c && data.byte(3) == d
+}
+
 /// A part of a page with its own state: it renders it and handles the events of what it rendered. Keep it as a
 /// field of your state (or of a list in it), so that each visitor has their own.
 pub trait Component {
@@ -84,6 +129,11 @@ pub trait State {
   /// and `update` works on it; Ok(false), the default, leaves it unused. Err answers 422.
   fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String> { return Ok(false) }
 
+  /// After a committed `update`, the action to run next as a click on the same copy of the state: an event that
+  /// triggers another (save, then reload the list). It is asked again after each one, at most 4 times; if one of
+  /// them fails or drops the change, the whole chain is dropped. The default is no follow-up.
+  fn then(view self, page: view String, event: view Event) -> Option<String> { return None }
+
   /// Where to take the visitor after a committed event, as after signing in: a path of this application.
   fn redirect(view self, page: view String, event: view Event) -> Option<String> { return None }
 
@@ -111,15 +161,29 @@ impl Params {
   }
 }
 
-/// The parameters of `path` under `pattern` ("/items/:id"); None when it does not match. For `update`, whose
+/// The parameters of `path` under `pattern` ("/items/:id", or "/docs/*path" whose last segment takes the rest of
+/// the path, slashes included, never empty and never checked: do not use it as a file name); None when it does not match. For `update`, whose
 /// `page` is the path the visitor is on.
 pub fn params(pattern: view String, path: view String) -> Option<Params> {
   let wanted = pattern.split("/")
   let given = path.split("/")
-  if wanted.len() != given.len() { return None }
+  let rest = wanted.len() > 0 && wanted.at(wanted.len() - 1).starts_with("*")
+  if rest { if given.len() < wanted.len() { return None } } else if wanted.len() != given.len() { return None }
   var out = Params { names: List<String>.new(), values: List<String>.new() }
   for i in 0..wanted.len() {
     let part = String.from(wanted.at(i))
+    if rest && i == wanted.len() - 1 {
+      // the last segment of `/docs/*path` takes all that is left, with its slashes; never empty
+      var joined = String.new()
+      for k in i..given.len() {
+        if k > i { joined.push_str("/") }
+        joined.push_str(given.at(k))
+      }
+      if joined.is_empty() { return None }
+      out.names.push(part.slice(1, part.len()))
+      out.values.push(move joined)
+      continue
+    }
     let value = String.from(given.at(i))
     if part.starts_with(":") {
       if value.is_empty() { return None }
@@ -146,9 +210,9 @@ enum Guard<S> {
 
 struct Page<S> { path: String, title: String, summary: String, display: Display<S>, guard: Guard<S> }
 
-pub struct Pages<S> { entries: List<Page<S>> }
+pub struct Pages<S> { entries: List<Page<S>>, lost: Option<Page<S>> }
 
-pub fn pages<S>() -> Pages<S> { return Pages<S> { entries: List<Page<S>>.new() } }
+pub fn pages<S>() -> Pages<S> { return Pages<S> { entries: List<Page<S>>.new(), lost: None } }
 
 impl < S > Pages<S> {
   fn add(mut self, path: view String, title: view String, display: shared fn(view S) -> ui.Node) -> Result<Bool, String> {
@@ -170,6 +234,12 @@ impl < S > Pages<S> {
   /// publish to one with `hub.publish("/rooms/yard", line)`.
   fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String> {
     return self.register(path, title, Display<S>.LiveWith(move display))
+  }
+
+  /// The page shown, with status 404, for a path that no page has. It has no session of its own (a visit to it
+  /// never takes a place among the sessions) and sees the visitor's state, or a new one.
+  fn missing(mut self, title: view String, display: shared fn(view S) -> ui.Node) {
+    self.lost = Some(Page<S> { path: String.new(), title: title.clone(), summary: String.new(), display: Display<S>.Own(move display), guard: Guard<S>.Open })
   }
 
   /// Protects the page at `path`: while `check` gives a path, the visitor is sent there instead, and the page is
@@ -202,6 +272,11 @@ impl < S > Pages<S> {
     if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
       return Err("invalid page path")
     }
+    // a `*` segment takes the rest, so it can only be the last one
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+      if parts.at(i).contains("*") && (!parts.at(i).starts_with("*") || parts.at(i).len() < 2 || i != parts.len() - 1) { return Err("invalid page path") }
+    }
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return Err("duplicate page path: {path}") }
     }
@@ -213,9 +288,12 @@ impl < S > Pages<S> {
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return i }
     }
-    // exact paths win over those with parameters
+    // exact paths win over those with parameters, and those over the ones that take the rest
     for i in 0..self.entries.len() {
-      if self.entries.at(i).path.contains(":") && params(self.entries.at(i).path, path).is_some() { return i }
+      if self.entries.at(i).path.contains(":") && !self.entries.at(i).path.contains("*") && params(self.entries.at(i).path, path).is_some() { return i }
+    }
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.contains("*") && params(self.entries.at(i).path, path).is_some() { return i }
     }
     return -1
   }
@@ -447,6 +525,9 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
   })
 }
 
+const MAX_FIELDS: Int = 128
+const MAX_VALUE: Int = 8192
+
 struct Payload { event: Event, token: String, files: List<Upload> }
 
 // the last segment of a name a browser sent
@@ -503,9 +584,31 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
     if pair.0.eq("__rx_kind") { info.event.kind = pair.1.clone() } else if pair.0.eq("__rx_action") { info.event.action = pair.1.clone() } else if pair.0.eq("__rx_value") { info.event.value = pair.1.clone() } else if pair.0.eq("__rx_token") { info.token = pair.1.clone() } else { return Err("unknown event metadata") }
   }
   if info.event.action.is_empty() || info.event.action.len() > 64 { return Err("invalid event action") }
+  if info.event.fields.len() > MAX_FIELDS || info.event.value.len() > MAX_VALUE { return Err("event too large") }
   let kind = info.event.kind.clone()
   if !kind.eq("click") && !kind.eq("change") && !kind.eq("submit") { return Err("unknown event kind") }
   return Ok(move info)
+}
+
+const CHAIN: Int = 4
+
+// the follow-ups `then` asks for, each a click on the same copy
+fn run_chain<S: State>(state: mut S, page: view String, event: view Event, first: Result<Bool, String>) -> Result<Bool, String> {
+  let kept = (move first)?
+  if !kept { return Ok(false) }
+  var asked = state.then(page, event)
+  var steps = 0
+  while asked.is_some() {
+    if steps >= CHAIN { return Err("the chain of events is too long") }
+    let action = asked.unwrap()
+    if action.is_empty() || action.len() > 64 { return Err("invalid chained action") }
+    let current = Event { kind: String.from("click"), action: move action, value: String.new(), fields: List < (String, String) >.new() }
+    let again = state.update(page, current)?
+    if !again { return Ok(false) }
+    steps = steps + 1
+    asked = state.then(page, current)
+  }
+  return Ok(true)
 }
 
 enum Updated<S> { Gone, Stale, Unavailable, Rejected(String), Value(S, Option<String>, Bool, Option<String>) }
@@ -525,8 +628,8 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
       Some(copy) => { copy.clone() }
       None => { states.vals.at(at).state.clone() }
     }
-    let outcome = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
-    match move outcome {
+    let first = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
+    match run_chain(candidate, page, event, move first) {
       Ok(commit) => {
         var said: Option<String> = None
         if commit {
@@ -569,10 +672,20 @@ impl Hub {
       }
       let at = feeds.find(path)
       if feeds.vals.at(at).lines.len() >= FEED_LINES { let _ = feeds.vals[at].lines.remove(0) }
-      feeds.vals[at].lines.push(String.from(line))
+      feeds.vals[at].lines.push(clipped(line))
       feeds.vals[at].version = feeds.vals.at(at).version + 1
     })
   }
+}
+
+const MAX_LINE: Int = 4096
+
+// a published line cut to MAX_LINE bytes, never inside a character
+fn clipped(line: view String) -> String {
+  if line.len() <= MAX_LINE { return String.from(line) }
+  var end = MAX_LINE
+  while end > 0 && line.byte(end) >= 128 && line.byte(end) < 192 { end = end - 1 }
+  return String.from(line.slice(0, end))
 }
 
 fn feed_version<S>(app: view App<S>, path: view String) -> Int {
@@ -599,7 +712,7 @@ fn document(title: view String, summary: view String, nonce: view String, token:
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -856,6 +969,37 @@ fn asks_socket(req: view server.Request) -> Bool {
   }
 }
 
+// the page of `Pages.missing`, for a GET; plain text for anything else
+fn lost_page<S: Clone>(app: view App<S>, req: view server.Request) -> server.Response {
+  if !req.method.eq("GET") && !req.method.eq("HEAD") { return server.text(404, "no such page") }
+  match app.routes.lost {
+    None => { return server.text(404, "no such page") }
+    Some(page) => {
+      let known = match cookie(app, req) {
+        Some(id) => { snapshot(app, id) }
+        None => { None }
+      }
+      let state = match known {
+        Some(held) => { held.state.clone() }
+        None => {
+          match app.start {
+            Made(init) => { init() }
+            Copied(seed) => { seed.clone() }
+          }
+        }
+      }
+      // no session cookie and an event token that matches nothing: the page is for reading
+      var answer = show(app, page, "", state, false, req.path)
+      answer.status = 404
+      server.add_header(answer, "Cache-Control", "no-store")
+      server.add_header(answer, "X-Content-Type-Options", "nosniff")
+      server.add_header(answer, "Referrer-Policy", "no-referrer")
+      server.add_header(answer, "Cross-Origin-Opener-Policy", "same-origin")
+      return move answer
+    }
+  }
+}
+
 impl < S: Clone + State > server.Handler for App<S> {
   // only the live pages of a visitor with a session, asked for by a page of this site
   fn upgrades(view self, req: view server.Request) -> Bool {
@@ -924,7 +1068,7 @@ impl < S: Clone + State > server.Handler for App<S> {
     // a handshake `upgrades` refused must not be answered with a page and a new session
     if asks_socket(req) { return server.text(403, "no socket here") }
     let index = self.routes.find(req.path)
-    if index < 0 { return server.text(404, "no such page") }
+    if index < 0 { return lost_page(self, req) }
     let page = self.routes.entries.at(index)
     var answer = if req.method.eq("GET") || req.method.eq("HEAD") {
       page_get(self, page, req)
@@ -1001,4 +1145,13 @@ test "the multipart text boundary preserves UTF-8" {
   var binary = String.new()
   binary.push_byte(255)
   assert(multipart_text(binary).is_err())
+}
+
+test "a published line is cut to a limit, never inside a character" {
+  var long = String.new()
+  for i in 0..5000 { long.push_str("é") }
+  let cut = clipped(long)
+  assert(cut.len() <= MAX_LINE)
+  assert(cut.len() % 2 == 0)
+  assert(clipped("short").eq("short"))
 }

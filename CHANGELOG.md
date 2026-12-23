@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `State.then`: event chaining on the same copy of the state, at most 4 steps, all or nothing.
+- `*name` as the last segment of a page path takes the rest of the path; `Pages.missing`: a 404 page that takes no session.
+- `Upload.kind`, `accepts` and `safe_name`: judge a file by its bytes and store it under a safe name.
+- `widgets.pie_chart`, `area_chart`, `icon` and `theme_scope`.
+- Limits: 128 fields and 8192 bytes of value per event; published lines are cut to 4096 bytes.
+
 - `Node.on_key` (Enter and arrows) and `Node.on_blur`; the script ignores keys while text is composed.
 - `Pages.describe`: a `meta` description per page.
 - `widgets.grid_auto`, `spacer`, `drawer`, `menu` and `tooltip`; Tab stays inside a modal or drawer.

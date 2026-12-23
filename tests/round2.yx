@@ -1,0 +1,188 @@
+// Event chains, paths that take the rest, a page for unknown paths, safe uploads, more charts, icons, scoped themes
+// and limits on what an event or a published line may hold.
+import yarrow
+import testing
+import ui
+import widgets
+import std.text
+import std.http.server
+
+struct Desk { log: String, loops: Bool, fails: Bool, got: String }
+derive Clone for Desk
+
+fn desk() -> Desk { return Desk { log: String.new(), loops: false, fails: false, got: String.new() } }
+
+fn front(state: view Desk) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Log: {state.log}"))
+  screen.append(ui.paragraph("Got: {state.got}"))
+  return move screen
+}
+
+fn docs(state: view Desk, found: view yarrow.Params) -> ui.Node {
+  return ui.paragraph("Doc {found.get("path")} of {found.get("none")}")
+}
+
+fn lost(state: view Desk) -> ui.Node {
+  return ui.paragraph("Nothing here, {state.log}")
+}
+
+impl yarrow.State for Desk {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("save") { self.log.push_str("save;") }
+    else if event.action.eq("reload") { self.log.push_str("reload;") }
+    else if event.action.eq("loop") { self.loops = true }
+    else if event.action.eq("break") { self.fails = true; self.log.push_str("save;") }
+    else if event.action.eq("explode") { return Err("exploded") }
+    else if event.action.eq("drop") { return Ok(false) }
+    else { return Err("unknown action") }
+    return Ok(true)
+  }
+
+  fn then(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if self.loops { return Some(String.from("reload")) }
+    if self.fails && event.action.eq("break") { return Some(String.from("explode")) }
+    if event.action.eq("save") { return Some(String.from("reload")) }
+    return None
+  }
+
+  fn upload(mut self, page: view String, event: view yarrow.Event, files: view List<yarrow.Upload>) -> Result<Bool, String> {
+    var allowed = List<String>.new()
+    allowed.push(String.from("png"))
+    allowed.push(String.from("text"))
+    if !files.at(0).accepts(allowed, 100) { return Err("not an accepted file") }
+    self.got = files.at(0).safe_name()
+    return Ok(true)
+  }
+}
+
+fn site() -> server.TestClient<yarrow.App<Desk>> {
+  var routes = yarrow.pages<Desk>()
+  let a = routes.add("/", "Front", front)
+  let b = routes.add_with("/docs/*path", "Docs", docs)
+  let c = routes.add_with("/docs/:one", "One", docs)
+  routes.missing("Lost", lost)
+  return server.test_client(yarrow.app(move routes, desk, "a secret of at least thirty-two bytes").unwrap())
+}
+
+test "an event can ask for another, on the same copy, and the chain is bounded" {
+  let client = site()
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(testing.send(client, visitor, "/", "click", "save", "").body.contains("Log: save;reload;"))
+  // a failing follow-up drops the change that started it
+  assert(testing.send(client, visitor, "/", "click", "break", "").status == 422)
+  assert(testing.open(client, visitor, "/").body.contains("Log: save;reload;<"))
+  // an endless chain is refused
+  assert(testing.send(client, visitor, "/", "click", "loop", "").status == 422)
+  assert(testing.send(client, visitor, "/", "click", "drop", "").status == 200)
+}
+
+test "a path may take the rest, and the most specific page wins" {
+  let found = yarrow.params("/docs/*path", "/docs/a/b/c").unwrap()
+  assert(found.get("path").eq("a/b/c"))
+  assert(yarrow.params("/docs/*path", "/docs").is_none())
+  assert(yarrow.params("/docs/*path", "/docs/").is_none())
+  assert(yarrow.params("/docs/*path", "/other/x").is_none())
+  var routes = yarrow.pages<Desk>()
+  assert(routes.add_with("/a/*rest/more", "x", docs).is_err())
+  assert(routes.add_with("/a/x*", "x", docs).is_err())
+  assert(routes.add_with("/a/*", "x", docs).is_err())
+  assert(routes.add_with("/a/*rest", "x", docs).is_ok())
+  let client = site()
+  var visitor = testing.browser()
+  assert(testing.open(client, visitor, "/docs/deep/er").body.contains("Doc deep/er of "))
+  assert(testing.open(client, visitor, "/docs/x").body.contains("Doc  of "))
+  assert(!testing.open(client, visitor, "/docs/x").body.contains("deep"))
+}
+
+test "a page for unknown paths answers 404 without taking a session" {
+  let client = site()
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/nowhere/at/all")
+  assert(page.status == 404)
+  assert(page.body.contains("Nothing here"))
+  assert(testing.header(page, "Set-Cookie").is_empty())
+  assert(testing.header(page, "Cache-Control").eq("no-store"))
+  assert(testing.post(client, visitor, "/nowhere", "x=1").status == 404)
+  // without such a page the answer is plain text
+  var routes = yarrow.pages<Desk>()
+  let a = routes.add("/", "Front", front)
+  let bare = server.test_client(yarrow.app(move routes, desk, "a secret of at least thirty-two bytes").unwrap())
+  assert(testing.open(bare, visitor, "/nowhere").status == 404)
+}
+
+test "uploads are judged by their bytes and stored under a safe name" {
+  var png = String.new()
+  png.push_byte(137)
+  png.push_str("PNG....")
+  let image = yarrow.Upload { field: String.from("f"), name: String.from("a.png"), content_type: String.from("text/plain"), data: move png }
+  assert(image.kind().eq("png"))
+  var script = String.new()
+  script.push_str("<?php echo 1;")
+  script.push_byte(0)
+  let named = yarrow.Upload { field: String.from("f"), name: String.from("cat.png"), content_type: String.from("image/png"), data: move script }
+  assert(named.kind().eq("unknown"))
+  let words = yarrow.Upload { field: String.from("f"), name: String.from("n"), content_type: String.new(), data: String.from("hello\nthere") }
+  assert(words.kind().eq("text"))
+  let pdf = yarrow.Upload { field: String.from("f"), name: String.from("n"), content_type: String.new(), data: String.from("%PDF-1.7") }
+  assert(pdf.kind().eq("pdf"))
+  var kinds = List<String>.new()
+  kinds.push(String.from("text"))
+  assert(words.accepts(kinds, 11))
+  assert(!words.accepts(kinds, 10))
+  assert(!pdf.accepts(kinds, 100))
+  let evil = yarrow.Upload { field: String.from("f"), name: String.from(".htaccess <b>/x y"), content_type: String.new(), data: String.new() }
+  assert(evil.safe_name().eq("_htaccess__b__x_y"))
+  let empty = yarrow.Upload { field: String.from("f"), name: String.new(), content_type: String.new(), data: String.new() }
+  assert(empty.safe_name().eq("file"))
+  let client = site()
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(testing.upload(client, visitor, "/", "send", "f", "../../note one.txt", "plain words").body.contains("Got: note_one.txt"))
+  assert(testing.upload(client, visitor, "/", "send", "f", "x.png", "%PDF-1.4").status == 422)
+}
+
+test "charts, icons and scoped themes" {
+  var labels = List<String>.new()
+  labels.push(String.from("a<b"))
+  labels.push(String.from("c"))
+  var values = List<Int>.new()
+  values.push(30)
+  values.push(70)
+  let pie = ui.render(widgets.pie_chart("Share", labels, values))
+  assert(pie.contains("<circle "))
+  assert(pie.contains("stroke-dasharray=\"30 70\""))
+  assert(pie.contains("stroke-dashoffset=\"-30\""))
+  assert(pie.contains("a&lt;b (30)"))
+  assert(!pie.contains("a<b"))
+  var none = List<Int>.new()
+  none.push(0)
+  assert(!ui.render(widgets.pie_chart("Share", labels, none)).contains("<circle"))
+  var series = List<Int>.new()
+  series.push(1)
+  series.push(5)
+  series.push(3)
+  let area = ui.render(widgets.area_chart("Trend", series))
+  assert(area.contains("<polygon "))
+  assert(area.contains("<polyline "))
+  let check = ui.render(widgets.icon("check", ""))
+  assert(check.contains("<path d=\"M4 12l5 5L20 6\""))
+  assert(check.contains("aria-hidden=\"true\""))
+  assert(ui.render(widgets.icon("trash", "Delete \"it\"")).contains("aria-label=\"Delete &quot;it&quot;\""))
+  assert(!ui.render(widgets.icon("<script>", "")).contains("<svg"))
+  assert(ui.render(widgets.theme_scope("dark", ui.paragraph("x"))).contains("data-theme=\"dark\""))
+  assert(!ui.render(widgets.theme_scope("x\" onclick=\"y", ui.paragraph("x"))).contains("data-theme"))
+}
+
+test "events and published lines have limits" {
+  let client = site()
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  var many = String.new()
+  for i in 0..140 { many.push_str("f{i}=1&") }
+  assert(testing.send(client, visitor, "/", "click", "save", many).status == 400)
+  var big = String.new()
+  for i in 0..9000 { big.push_str("a") }
+  assert(testing.post(client, visitor, "/", "__rx_token={visitor.token}&__rx_kind=click&__rx_action=save&__rx_value={big}").status == 400)
+}
