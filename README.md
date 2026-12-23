@@ -8,7 +8,7 @@ events and puts the answer in place; live pages are pushed over server-sent even
 
 ## Install
 
-You need Yerux 2.1.0 or later:
+You need Yerux 3.2.7 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
@@ -185,11 +185,20 @@ A computed value is just a method on your state, called while the page is drawn.
 
 See [studio](examples/studio/).
 
+## Keys, focus and page descriptions
+
+`node.on_key("Enter", "go")` sends `go` as a click when that key is pressed in the element (Enter and the four
+arrows; the value is the element's text), `node.on_blur(action)` does the same when the visitor leaves an input.
+Keys are not sent while an input method is composing text. `routes.describe("/", "What this page is")` adds a
+`meta` description to the head of the page. Every answer carries `Referrer-Policy: no-referrer`.
+
 ## Widgets
 
 `yarrow.widgets` has ready pieces: `row`, `grid(n)`, `card(title)`, `badge`, `callout(tone, text)`, `divider`,
 `image(src, alt)` (call `app.allow_images()`), `code_block`, `quote`, `bullets`, `table(headers, rows)`,
-`progress`, `disclosure(summary)`, `textarea`, `checkbox`, `radio_group`, `slider` and `tabs`.
+`progress`, `disclosure(summary)`, `textarea`, `checkbox`, `radio_group`, `slider` and `tabs`. For layout,
+`grid_auto(least)` (as many columns of at least that many rem as fit) and `spacer(rem)`; for overlays, `modal`,
+`drawer` (both keep Tab inside), `menu(caption)` (closes with the next answer) and `tooltip(node, text)`.
 
 ```
 screen.append(widgets.checkbox("news", "Send me news", state.news, "news"))   // value "on" or ""
@@ -288,12 +297,12 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
 | State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors | cached vars, substates, browser storage, mixins |
-| Events | click, change, submit, debounced input, announce, publish from a thread, after-commit hook, on load | event chaining, partial updates while a handler runs, blur and key events |
-| Pages | several routes, path parameters (live pages too), titles, live pages, navigation without reload, redirects from events, guarded pages | wildcards, meta tags |
-| Layout and text | stack, row, grid, card, headings, quote, code, lists, divider | responsive breakpoints, container, spacer |
+| Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load | event chaining, partial updates while a handler runs |
+| Pages | several routes, path parameters (live pages too), titles, descriptions, live pages, navigation without reload, redirects from events, guarded pages | wildcards |
+| Layout and text | stack, row, grid, responsive grid, card, headings, quote, code, lists, divider, spacer | breakpoints |
 | Forms | text, password, select, checkbox, switch, date, radio, slider, textarea, validation rules | upload progress |
 | Data | table (sorting, search, paging), badge, callout, progress, bar and line charts, keyed lists, markdown | editable data grid, richer charts, icons |
-| Overlay | disclosure, tabs, modal, toast | drawer, popover, tooltip, menus, focus trapping |
+| Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |

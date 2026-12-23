@@ -144,7 +144,7 @@ enum Guard<S> {
   Checked(shared fn(view S) -> Option<String>),
 }
 
-struct Page<S> { path: String, title: String, display: Display<S>, guard: Guard<S> }
+struct Page<S> { path: String, title: String, summary: String, display: Display<S>, guard: Guard<S> }
 
 pub struct Pages<S> { entries: List<Page<S>> }
 
@@ -184,6 +184,20 @@ impl < S > Pages<S> {
     return Err("no page to guard: {path}")
   }
 
+  /// The description search engines and link previews show for the page at `path` (a `meta` tag of its head),
+  /// as plain text: the page may be one with parameters. At most 300 bytes and no control characters.
+  fn describe(mut self, path: view String, text: view String) -> Result<Bool, String> {
+    if text.len() > 300 { return Err("description too long") }
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return Err("invalid description") } }
+    for i in 0..self.entries.len() {
+      if self.entries.at(i).path.eq(path) {
+        self.entries[i].summary = text.clone()
+        return Ok(true)
+      }
+    }
+    return Err("no page to describe: {path}")
+  }
+
   fn register(mut self, path: view String, title: view String, display: Display<S>) -> Result<Bool, String> {
     if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
       return Err("invalid page path")
@@ -191,7 +205,7 @@ impl < S > Pages<S> {
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return Err("duplicate page path: {path}") }
     }
-    self.entries.push(Page<S> { path: path.clone(), title: title.clone(), display: move display, guard: Guard<S>.Open })
+    self.entries.push(Page<S> { path: path.clone(), title: title.clone(), summary: String.new(), display: move display, guard: Guard<S>.Open })
     return Ok(true)
   }
 
@@ -580,11 +594,12 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   })
 }
 
-fn document(title: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String) -> String {
+fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
+  if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -636,7 +651,7 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles)
+  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { set_cookie(app, answer, id) }
@@ -921,6 +936,8 @@ impl < S: Clone + State > server.Handler for App<S> {
     if answer.status == 405 { server.add_header(answer, "Allow", "GET, HEAD, POST") }
     server.add_header(answer, "Cache-Control", "no-store")
     server.add_header(answer, "X-Content-Type-Options", "nosniff")
+    server.add_header(answer, "Referrer-Policy", "no-referrer")
+    server.add_header(answer, "Cross-Origin-Opener-Policy", "same-origin")
     return move answer
   }
 }

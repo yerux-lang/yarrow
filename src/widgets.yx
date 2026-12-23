@@ -17,6 +17,27 @@ pub fn grid(columns: Int) -> ui.Node {
   return move out
 }
 
+/// Children in columns at least `least` rem wide, as many as fit: one column on a narrow screen.
+pub fn grid_auto(least: Int) -> ui.Node {
+  var width = least
+  if width < 4 { width = 4 }
+  if width > 60 { width = 60 }
+  var out = ui.element("div", "")
+  out.styled(ui.props("rx-grid", "grid-template-columns:repeat(auto-fit,minmax(min({width}rem,100%),1fr))"))
+  return move out
+}
+
+/// Empty space of `size` rem (1 to 20) between two things.
+pub fn spacer(size: Int) -> ui.Node {
+  var height = size
+  if height < 1 { height = 1 }
+  if height > 20 { height = 20 }
+  var out = ui.element("div", "")
+  out.styled(ui.props("", "height:{height}rem"))
+  out.set("aria-hidden", "true")
+  return move out
+}
+
 /// A bordered section with a title; append its content.
 pub fn card(title: view String) -> ui.Node {
   var out = classed("section", "", "rx-card")
@@ -176,6 +197,40 @@ pub fn modal(title: view String, close: view String, content: ui.Node) -> ui.Nod
   out.keyed("modal")
   out.on_escape(close)
   out.append(move dialog)
+  return move out
+}
+
+/// A panel from the right edge, like `modal`: `close` is sent by its button and by Escape, and Tab stays inside.
+pub fn drawer(title: view String, close: view String, content: ui.Node) -> ui.Node {
+  var panel = classed("aside", "", "rx-dialog rx-drawer")
+  panel.set("role", "dialog")
+  panel.set("aria-modal", "true")
+  panel.set("aria-label", title)
+  panel.append(ui.element("h2", title))
+  panel.append(move content)
+  panel.append(ui.button("Close", close, ""))
+  var out = classed("div", "", "rx-backdrop rx-drawer-side")
+  out.keyed("drawer")
+  out.on_escape(close)
+  out.append(move panel)
+  return move out
+}
+
+/// A button-like control that shows what you append to it while open: put buttons in it. It stays open until
+/// the visitor closes it or the server answers (any event closes it).
+pub fn menu(caption: view String) -> ui.Node {
+  var out = classed("details", "", "rx-menu")
+  out.append(ui.element("summary", caption))
+  return move out
+}
+
+/// `content` with a note that shows on hover and on focus, and is read as its description. `text` is plain text.
+pub fn tooltip(content: ui.Node, text: view String) -> ui.Node {
+  var out = classed("span", "", "rx-tip")
+  out.set("data-tip", text)
+  out.set("aria-description", text)
+  out.set("tabindex", "0")
+  out.append(move content)
   return move out
 }
 

@@ -1,0 +1,95 @@
+// Key and blur events, page descriptions, responsive layout, overlays and the headers of every answer.
+import yarrow
+import testing
+import ui
+import widgets
+import std.text
+import std.http.server
+
+struct Site { picked: String }
+derive Clone for Site
+
+fn seed() -> Site { return Site { picked: String.new() } }
+
+fn home(state: view Site) -> ui.Node {
+  var screen = ui.stack()
+  var search = ui.input("q", "", "")
+  search.on_key("Enter", "go")
+  search.on_key("ArrowDown", "next")
+  search.on_key("Tab", "nope")
+  search.on_blur("left")
+  screen.append(move search)
+  screen.append(ui.paragraph("Picked: {state.picked}"))
+  return move screen
+}
+
+impl yarrow.State for Site {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.picked = event.action.clone()
+    return Ok(true)
+  }
+}
+
+test "an input sends the keys and the blur it asks for, and only those" {
+  let html = ui.render(home(seed()))
+  assert(html.contains("data-rx-on-enter=\"go\""))
+  assert(html.contains("data-rx-on-arrowdown=\"next\""))
+  assert(html.contains("data-rx-on-blur=\"left\""))
+  assert(!html.contains("nope"))
+  assert(!html.contains("data-rx-on-tab"))
+  // the attributes of an input are written once
+  var live = ui.input("q", "", "")
+  live.live()
+  assert(ui.render(live).split("data-rx-debounce").len() == 2)
+}
+
+test "key events arrive as clicks with the usual token" {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Search", home)
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(site, visitor, "/")
+  assert(testing.send(site, visitor, "/", "click", "go", "kiwi").body.contains("Picked: go"))
+  var stranger = testing.browser()
+  let other = testing.open(site, stranger, "/")
+  stranger.token = String.from("wrong")
+  assert(testing.send(site, stranger, "/", "click", "go", "").status == 403)
+}
+
+test "a page may have a description, escaped, and every answer says no referrer" {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Search", home)
+  assert(routes.describe("/", "Find <b>things</b> \"fast\"").unwrap())
+  assert(routes.describe("/missing", "x").is_err())
+  assert(routes.describe("/", "two\nlines").is_err())
+  var long = String.new()
+  for i in 0..301 { long.push_str("a") }
+  assert(routes.describe("/", long).is_err())
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(site, visitor, "/")
+  assert(page.body.contains("<meta name=\"description\" content=\"Find &lt;b&gt;things&lt;/b&gt; &quot;fast&quot;\">"))
+  assert(testing.header(page, "Referrer-Policy").eq("no-referrer"))
+  assert(testing.header(page, "Cross-Origin-Opener-Policy").eq("same-origin"))
+}
+
+test "layout and overlay widgets" {
+  let columns = ui.render(widgets.grid_auto(2))
+  assert(columns.contains("minmax(min(4rem,100%),1fr)"))
+  assert(ui.render(widgets.spacer(500)).contains("height:20rem"))
+  assert(ui.render(widgets.spacer(0)).contains("height:1rem"))
+  let tip = ui.render(widgets.tooltip(ui.button("Delete", "del", ""), "Removes it <now>"))
+  assert(tip.contains("data-tip=\"Removes it &lt;now&gt;\""))
+  assert(tip.contains("tabindex=\"0\""))
+  var menu = widgets.menu("Actions")
+  menu.append(ui.button("Rename", "rename", ""))
+  let shown = ui.render(menu)
+  assert(shown.contains("<details class=\"rx-menu\"><summary>Actions</summary>"))
+  assert(shown.contains("data-rx-click=\"rename\""))
+  let drawer = ui.render(widgets.drawer("Filters", "shut", ui.paragraph("inside")))
+  assert(drawer.contains("data-rx-escape=\"shut\""))
+  assert(drawer.contains("rx-drawer"))
+  assert(drawer.contains("aria-modal=\"true\""))
+}

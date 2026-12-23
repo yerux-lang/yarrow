@@ -131,3 +131,28 @@ console.log('navigation: only plain clicks on local links stay in the page');
   }
 }
 console.log('morph: 1024 seeded sibling trees');
+{
+  const { keyTarget, trapTab } = require('../src/client.js');
+  const field = { closest: selector => (selector === '[data-rx-on-enter]' ? field : null), getAttribute: name => (name === 'data-rx-on-enter' ? 'go' : null) };
+  const press = (key, extra = {}) => ({ key, target: field, ...extra });
+  assert.strictEqual(keyTarget(press('Enter')).action, 'go');
+  assert.strictEqual(keyTarget(press('ArrowUp')), null, 'only the keys the element asked for');
+  assert.strictEqual(keyTarget(press('Enter', { isComposing: true })), null, 'not while composing');
+  assert.strictEqual(keyTarget(press('Enter', { ctrlKey: true })), null);
+  assert.strictEqual(keyTarget(press('Tab')), null);
+  const [a, b, c] = ['a', 'b', 'c'];
+  assert.strictEqual(trapTab([a, b, c], c, false), a);
+  assert.strictEqual(trapTab([a, b, c], a, true), c);
+  assert.strictEqual(trapTab([a, b, c], b, false), null);
+  assert.strictEqual(trapTab([a, b, c], 'outside', false), a);
+  assert.strictEqual(trapTab([], a, false), null);
+}
+{
+  const details = (open, cls) => new Node('DETAILS', Object.assign(cls ? { class: cls } : {}, open ? { open: '' } : {}), [text('x')]);
+  const live = details(true);
+  morph(new Node('DIV', {}, [live]), new Node('DIV', {}, [details(false)]), 'click', null);
+  assert.ok(live.hasAttribute('open'), 'a disclosure the visitor opened stays open');
+  const menu = details(true, 'rx-menu');
+  morph(new Node('DIV', {}, [menu]), new Node('DIV', {}, [details(false, 'rx-menu')]), 'click', null);
+  assert.ok(!menu.hasAttribute('open'), 'a menu closes with the answer');
+}

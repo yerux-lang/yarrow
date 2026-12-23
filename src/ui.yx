@@ -128,6 +128,16 @@ impl Node {
   /// Pressing Escape sends `action`, as a click would: how an overlay closes. The first such node of the page wins.
   fn on_escape(mut self, action: view String) { self.attributes.push((String.from("data-rx-escape"), action.clone())) }
 
+  /// Pressing `key` (Enter, ArrowUp, ArrowDown, ArrowLeft or ArrowRight) while this element has the focus sends
+  /// `action` as a click, with the element's value as the event value. Another key is ignored.
+  fn on_key(mut self, key: view String, action: view String) {
+    if !key.eq("Enter") && !key.eq("ArrowUp") && !key.eq("ArrowDown") && !key.eq("ArrowLeft") && !key.eq("ArrowRight") { return }
+    self.attributes.push(("data-rx-on-{key.to_lower()}", action.clone()))
+  }
+
+  /// Leaving this input sends `action` as a click, with its value as the event value.
+  fn on_blur(mut self, action: view String) { self.attributes.push((String.from("data-rx-on-blur"), action.clone())) }
+
   /// Check an input while it is typed in: its change event is also sent after a pause of 300 ms.
   fn live(mut self) { self.attributes.push((String.from("data-rx-debounce"), String.from("300"))) }
 
@@ -222,7 +232,6 @@ fn write_node(out: mut String, n: view Node, depth: Int) {
     attr(out, "name", n.name)
     attr(out, "value", n.value)
     if !n.event.is_empty() { attr(out, "data-rx-change", n.event) }
-    for i in 0..n.attributes.len() { attr(out, n.attributes.at(i).0, n.attributes.at(i).1) }
     out.push_str(">")
     return
   }

@@ -49,8 +49,10 @@ ui: Kind = TextNode, Div, Paragraph, Heading, Button, Input, Password, Select, O
 ui: Node.fn append(mut self, child: Node)
 ui: Node.fn keyed(mut self, key: view String)
 ui: Node.fn live(mut self)
+ui: Node.fn on_blur(mut self, action: view String)
 ui: Node.fn on_change(mut self, action: view String)
 ui: Node.fn on_escape(mut self, action: view String)
+ui: Node.fn on_key(mut self, key: view String, action: view String)
 ui: Node.fn set(mut self, name: view String, value: view String)
 ui: Node.fn styled(mut self, settings: Props)
 ui: enum Kind
@@ -84,21 +86,26 @@ widgets: fn checkbox(name: view String, caption: view String, checked: Bool, on_
 widgets: fn code_block(source: view String) -> ui.Node
 widgets: fn disclosure(summary: view String) -> ui.Node
 widgets: fn divider() -> ui.Node
+widgets: fn drawer(title: view String, close: view String, content: ui.Node) -> ui.Node
 widgets: fn file_input(name: view String) -> ui.Node
 widgets: fn grid(columns: Int) -> ui.Node
+widgets: fn grid_auto(least: Int) -> ui.Node
 widgets: fn image(source: view String, alternative: view String) -> ui.Node
 widgets: fn line_chart(label: view String, values: view List<Int>) -> ui.Node
 widgets: fn markdown(source: view String) -> ui.Node
+widgets: fn menu(caption: view String) -> ui.Node
 widgets: fn modal(title: view String, close: view String, content: ui.Node) -> ui.Node
 widgets: fn progress(value: Int, total: Int) -> ui.Node
 widgets: fn quote(words: view String) -> ui.Node
 widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
 widgets: fn row() -> ui.Node
 widgets: fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node
+widgets: fn spacer(size: Int) -> ui.Node
 widgets: fn table(headers: view List<String>, rows: view List<List<String>>) -> ui.Node
 widgets: fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node
 widgets: fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node
 widgets: fn toast(message: view String) -> ui.Node
+widgets: fn tooltip(content: ui.Node, text: view String) -> ui.Node
 yarrow: App.fn allow_images(mut self)
 yarrow: App.fn hub(view self) -> Hub
 yarrow: App.fn limit_sessions(mut self, count: Int)
@@ -116,6 +123,7 @@ yarrow: Event.fn within(view self, key: view String) -> Option<Event>
 yarrow: Hub.fn publish(view self, path: view String, line: view String)
 yarrow: Pages.fn add(mut self, path: view String, title: view String, display: shared fn(view S) -> ui.Node) -> Result<Bool, String>
 yarrow: Pages.fn add_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params) -> ui.Node) -> Result<Bool, String>
+yarrow: Pages.fn describe(mut self, path: view String, text: view String) -> Result<Bool, String>
 yarrow: Pages.fn guard(mut self, path: view String, check: shared fn(view S) -> Option<String>) -> Result<Bool, String>
 yarrow: Pages.fn live(mut self, path: view String, title: view String, display: shared fn(view S, view List<String>) -> ui.Node) -> Result<Bool, String>
 yarrow: Pages.fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String>

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `Node.on_key` (Enter and arrows) and `Node.on_blur`; the script ignores keys while text is composed.
+- `Pages.describe`: a `meta` description per page.
+- `widgets.grid_auto`, `spacer`, `drawer`, `menu` and `tooltip`; Tab stays inside a modal or drawer.
+- `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin` on every answer.
+- Fix: an `input` wrote its extra attributes twice; a disclosure the visitor opened closed on the next update.
+- Tested with Yerux 3.2.7.
+
 ## 1.0.0
 
 - Validate UTF-8 in multipart event fields and match the multipart media type exactly.

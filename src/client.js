@@ -19,10 +19,14 @@
     const typedInto = !toggle && (live.nodeName === 'INPUT' || live.nodeName === 'TEXTAREA');
     const before = typedInto ? live.defaultValue : null;
     const wasChecked = toggle && live.hasAttribute('checked');
+    // a disclosure is opened and closed by the visitor; a menu is closed by the server, with each answer
+    const owned = live.nodeName === 'DETAILS' && !(live.getAttribute('class') || '').split(' ').includes('rx-menu');
     for (const attribute of Array.from(live.attributes)) {
+      if (owned && attribute.name === 'open') continue;
       if (!next.hasAttribute(attribute.name)) live.removeAttribute(attribute.name);
     }
     for (const attribute of Array.from(next.attributes)) {
+      if (owned && attribute.name === 'open') continue;
       if (live.getAttribute(attribute.name) !== attribute.value) live.setAttribute(attribute.name, attribute.value);
     }
     if (toggle) {
@@ -98,8 +102,29 @@
     return href.startsWith('/') && !href.startsWith('//') && !href.includes('#') ? href : null;
   }
 
+  // Keys that can send an event from the element that has the focus (`data-rx-on-<key>`).
+  const KEYS = ['Enter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+
+  // The element and action a key press asks for, or null. Not while an input method is composing text.
+  function keyTarget(event) {
+    if (event.isComposing || event.defaultPrevented || !KEYS.includes(event.key)) return null;
+    if (event.ctrlKey || event.metaKey || event.altKey || !event.target || !event.target.closest) return null;
+    const item = event.target.closest('[data-rx-on-' + event.key.toLowerCase() + ']');
+    return item ? { item, action: item.getAttribute('data-rx-on-' + event.key.toLowerCase()) } : null;
+  }
+
+  // Where Tab goes inside an overlay: the first or last control wraps around. Returns the element to focus, or null.
+  function trapTab(controls, active, backwards) {
+    if (controls.length === 0) return null;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (backwards && (active === first || !controls.includes(active))) return last;
+    if (!backwards && (active === last || !controls.includes(active))) return first;
+    return null;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { morph, localTarget };
+    module.exports = { morph, localTarget, keyTarget, trapTab };
     return;
   }
 
@@ -283,9 +308,34 @@
     }, Number(item.dataset.rxDebounce)));
   });
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
     const overlay = root.querySelector('[data-rx-escape]');
-    if (overlay) send('click', overlay.dataset.rxEscape, '', null);
+    if (event.key === 'Tab' && overlay) {
+      const controls = Array.from(overlay.querySelectorAll('a[href],button,input,select,textarea,summary')).filter(c => !c.disabled);
+      const target = trapTab(controls, document.activeElement, event.shiftKey);
+      if (target) {
+        event.preventDefault();
+        target.focus();
+      }
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (overlay) send('click', overlay.dataset.rxEscape, '', null);
+      return;
+    }
+    const hit = keyTarget(event);
+    if (!hit) return;
+    event.preventDefault();
+    clearTimeout(timers.get(hit.item));
+    timers.delete(hit.item);
+    send('click', hit.action, hit.item.value === undefined ? '' : hit.item.value, null);
+  });
+  // an input that asks for it tells the server when the visitor leaves it
+  root.addEventListener('focusout', event => {
+    const item = event.target;
+    if (!item || !item.getAttribute || !item.getAttribute('data-rx-on-blur')) return;
+    clearTimeout(timers.get(item));
+    timers.delete(item);
+    send('click', item.getAttribute('data-rx-on-blur'), item.value === undefined ? '' : item.value, null);
   });
   root.addEventListener('submit', event => {
     const form = event.target;
