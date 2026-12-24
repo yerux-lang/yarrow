@@ -309,6 +309,8 @@ every browser. See [examples/panel](examples/panel/).
 | `yarrow.forms` | `form text password select textarea checkbox date radio slider toggle`, `Field.rule`, `Form.add handle render value error refuse reset` |
 | `Event` | `kind` ("click", "change", "submit"), `action`, `value`, `fields`, `field(name)` |
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
+| `yarrow.store` | `open`, `Db.execute query atomically advance_clock`, `bag`, `Bag.set get remove encode`, `sessions(db, ttl)`, `Sessions.save load touch delete sweep count` |
+| `yarrow.models` | `model`, `integer real text blob`, `Column.required unique default`, `Model.insert get all find update delete count`, `Row`, `migration`, `create_table`, `add_column`, `migrate`, `current_version` |
 | `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, with `server.test_client(app)` |
 
 Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
@@ -329,13 +331,13 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Data | table (sorting, search, paging), badge, callout, progress, bar, line, area and pie charts, icons, keyed lists, markdown | editable data grid |
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
-| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing | database models, custom API routes, roles, OAuth |
+| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`) | binding the store to the cookie session automatically, relations and querysets, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
-| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk | CRUD over a database |
+| Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk, libreta (models, migrations and sessions on a database) | |
 
 ## Limits
 
-State and announcements live in memory, one process, with at most 1024 sessions (`limit_sessions`): a new visitor
+`yarrow.store` and `yarrow.models` rest on `std.sql`, which is Experimental: its file is not SQLite's and one process holds it open. SQL text is made only of names the program fixes; every value is a bound parameter. State and announcements live in memory, one process, with at most 1024 sessions (`limit_sessions`): a new visitor
 then takes the place of the one idle longest, preferring sessions that never sent an event. Live pages have exact paths (no parameters). A pushed page replaces its
 whole region, which the script merges into the one shown. Each open live page holds a thread. There is no TLS:
 serve behind a proxy that has it. Live pages can be pushed over a WebSocket ([docs/WEBSOCKET.md](docs/WEBSOCKET.md)).

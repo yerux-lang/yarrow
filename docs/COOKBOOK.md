@@ -458,3 +458,54 @@ test "each room has its own messages" {
 
 fn main() { let _ = yarrow.serve(application(), 8000) }
 ```
+
+## Keeping data: sessions and models on a database
+
+`yarrow.store` and `yarrow.models` use `std.sql` (Experimental: its file is not SQLite's). A session store keeps named
+text per session id with an expiry; a model names a table once and gives create, read, update and delete. Schema
+changes are numbered migrations that run once each. Values always travel as parameters; only names that the program
+fixes are written into SQL, and a name that is not a lower case identifier is refused.
+
+```yerux
+import yarrow.store
+import yarrow.models
+import std.fs
+
+fn recipes() -> models.Model {
+  var m = models.model("recipes")
+  m.add(models.text("title").required())
+  m.add(models.integer("minutes"))
+  return move m
+}
+
+fn same(a: String, b: view String) -> Bool { return a.eq(b) }
+
+test "a draft expires and a recipe is stored" {
+  let path = "/var/tmp/yarrow_cookbook.db"
+  let _ = fs.remove_file(path)
+  let db = store.open(path).unwrap()
+  var steps = List<models.Migration>.new()
+  steps.push(models.create_table(1, recipes()))
+  assert(models.migrate(db, steps).unwrap() == 1)
+  let m = recipes()
+  var row = m.row()
+  row.set_text("title", "Soup")
+  row.set_int("minutes", 30)
+  let id = m.insert(db, row).unwrap()
+  assert(same(m.get(db, id).unwrap().unwrap().text("title"), "Soup"))
+
+  let sessions = store.sessions(db, 60).unwrap()
+  var draft = store.bag()
+  draft.set("title", "Sou")
+  assert(sessions.save("visitor-1", draft).unwrap())
+  assert(sessions.load("visitor-1").unwrap().is_some())
+  db.advance_clock(61)
+  assert(sessions.load("visitor-1").unwrap().is_none())
+}
+
+fn main() {}
+```
+
+Keep the session id of a visitor secret and unguessable (`std.crypto.random_hex`): whoever holds it can read the
+session. Call `Sessions.sweep` now and then to delete the expired ones. Do database work in `State.prepare` or
+`load`, which run outside the session lock, never in `update`.

@@ -1,0 +1,129 @@
+// Notes in a model with migrations, and a per-visitor draft in the session store.
+import yarrow
+import yarrow.ui
+import yarrow.store
+import yarrow.models
+import std.crypto
+import std.sql
+
+pub struct State { db: store.Db, sessions: store.Sessions, code: String, draft: String, notes: List<String>, message: String }
+
+derive Clone for State
+
+pub fn note_model() -> models.Model {
+  var m = models.model("notes")
+  m.add(models.text("body").required())
+  return move m
+}
+
+fn migrations() -> List<models.Migration> {
+  var list = List<models.Migration>.new()
+  list.push(models.create_table(1, note_model()))
+  list.push(models.add_column(2, "notes", models.text("author")))
+  return move list
+}
+
+fn page(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.heading("Libreta"))
+  screen.append(ui.paragraph("Your resume code: {state.code}"))
+  if !state.message.is_empty() { screen.append(ui.paragraph(state.message)) }
+  var draft = ui.form("save")
+  draft.append(ui.field("Draft ", "draft", state.draft, ""))
+  draft.append(ui.button("Keep draft", "", ""))
+  screen.append(move draft)
+  var resume = ui.form("resume")
+  resume.append(ui.field("Resume code ", "code", "", ""))
+  resume.append(ui.button("Resume", "", ""))
+  screen.append(move resume)
+  screen.append(ui.button("Publish draft", "publish", ""))
+  var list = ui.items()
+  for i in 0..state.notes.len() {
+    var row = ui.item()
+    row.append(ui.text(state.notes.at(i)))
+    list.append(move row)
+  }
+  screen.append(move list)
+  return move screen
+}
+
+fn read_notes(db: view store.Db) -> Result<List<String>, String> {
+  let m = note_model()
+  let rows = m.all(db, 50, 0)?
+  var out = List<String>.new()
+  for i in 0..rows.len() { out.push(rows.at(i).text("body")) }
+  return Ok(move out)
+}
+
+impl yarrow.State for State {
+  // the notes are everyone's: read them when a page opens
+  // and give this visitor a code of their own, since every session starts from the same seed
+  fn load(mut self, page: view String) -> Result<Bool, String> {
+    if self.code.is_empty() {
+      self.code = match crypto.random_hex(16) {
+        Ok(value) => { move value }
+        Err(_) => { return Err("no randomness available") }
+      }
+    }
+    self.notes = read_notes(self.db)?
+    return Ok(true)
+  }
+
+  // events that touch the database run here, outside yarrow's session lock
+  fn prepare(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.kind.eq("submit") && event.action.eq("save") {
+      var bag = store.bag()
+      bag.set("draft", event.field("draft").unwrap_or(String.new()))
+      self.sessions.save(self.code, bag)?
+      return Ok(false)
+    }
+    if event.kind.eq("submit") && event.action.eq("resume") {
+      let code = event.field("code").unwrap_or(String.new())
+      match self.sessions.load(code)? {
+        Some(bag) => {
+          self.code = code.clone()
+          self.draft = bag.get_or("draft", "")
+          self.message = "Draft restored."
+        }
+        None => { self.message = "That code is unknown or has expired." }
+      }
+      return Ok(true)
+    }
+    if event.action.eq("publish") {
+      let m = note_model()
+      var row = m.row()
+      row.set_text("body", self.draft)
+      m.insert(self.db, row)?
+      self.notes = read_notes(self.db)?
+      self.draft = String.new()
+      self.message = "Published."
+      return Ok(true)
+    }
+    return Ok(false)
+  }
+
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.kind.eq("submit") && event.action.eq("save") {
+      self.draft = event.field("draft").unwrap_or(String.new())
+      if self.draft.len() > 500 { return Err("a draft has at most 500 bytes") }
+      self.message = "Draft kept."
+      return Ok(true)
+    }
+    // what `prepare` changed (a restored draft, a published note) is kept as it is
+    return Ok(event.action.eq("resume") || event.action.eq("publish"))
+  }
+}
+
+pub fn open_store(path: view String) -> Result<State, String> {
+  let db = store.open(path)?
+  models.migrate(db, migrations())?
+  let sessions = store.sessions(db, 86400)?
+  return Ok(State { db: move db, sessions: move sessions, code: String.new(), draft: String.new(), notes: List<String>.new(), message: String.new() })
+}
+
+pub fn application(path: view String, secret: view String) -> Result<yarrow.App<State>, String> {
+  let seed = open_store(path)?
+  var routes = yarrow.pages<State>()
+  let first = routes.add("/", "Libreta", page)?
+  return yarrow.app_from(move routes, move seed, secret)
+}

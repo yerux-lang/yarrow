@@ -1,0 +1,56 @@
+import yarrow
+import yarrow.testing
+import std.http.server
+import std.fs
+import libreta
+
+fn fresh(name: view String) -> String {
+  let path = "/var/tmp/libreta_test_{name}.db"
+  let _ = fs.remove_file(path)
+  return path
+}
+
+fn code_of(body: view String) -> String {
+  let at = body.find("Your resume code: ")
+  assert(at >= 0)
+  let start = at + 18
+  return body.slice(start, start + 32)
+}
+
+test "a draft is kept per visitor and comes back with its code only" {
+  let app = server.test_client(libreta.application(fresh("drafts"), "a demo secret, replace it with your own, at least 32 bytes").unwrap())
+  var ana = testing.browser()
+  var bo = testing.browser()
+  let first = testing.open(app, ana, "/")
+  let ana_code = code_of(first.body)
+  let other = testing.open(app, bo, "/")
+  let bo_code = code_of(other.body)
+  assert(!ana_code.eq(bo_code))
+  let kept = testing.send(app, ana, "/", "submit", "save", "draft=secret+plan")
+  assert(kept.body.contains("secret plan"))
+  // bo sees nothing of it, and cannot guess a code
+  let bo_page = testing.open(app, bo, "/")
+  assert(!bo_page.body.contains("secret plan"))
+  let wrong = testing.send(app, bo, "/", "submit", "resume", "code=0000")
+  assert(wrong.body.contains("unknown or has expired"))
+  assert(!wrong.body.contains("secret plan"))
+  // a new browser with ana's code gets the draft back
+  var phone = testing.browser()
+  let blank = testing.open(app, phone, "/")
+  let back = testing.send(app, phone, "/", "submit", "resume", "code={ana_code}")
+  assert(back.body.contains("Draft restored."))
+  assert(back.body.contains("secret plan"))
+}
+
+test "published notes are shared and stored" {
+  let path = fresh("notes")
+  let app = server.test_client(libreta.application(path, "a demo secret, replace it with your own, at least 32 bytes").unwrap())
+  var ana = testing.browser()
+  let first = testing.open(app, ana, "/")
+  let kept = testing.send(app, ana, "/", "submit", "save", "draft=hello+world")
+  let published = testing.send(app, ana, "/", "click", "publish", "")
+  assert(published.body.contains("Published."))
+  var bo = testing.browser()
+  let seen = testing.open(app, bo, "/")
+  assert(seen.body.contains("hello world"))
+}

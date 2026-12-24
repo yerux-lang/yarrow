@@ -1,0 +1,269 @@
+// Persistence on std.sql (experimental): one database file shared by the threads of the server, a per-session store
+// with expiry, and the clock they use. Every value that comes from a visitor goes in as a bound parameter; the SQL
+// text in this module and in `models` is made only of names fixed by the program.
+import std.sql
+import std.time
+
+/// A database file opened once and shared by every thread. Cloning gives another handle to the same file.
+pub struct Db { handle: Shared<Locked<sql.Database>>, skew: Shared<Atomic<Int>> }
+
+derive Clone for Db
+
+/// Open or create the file at `path`. The file is locked until every handle is dropped.
+pub fn open(path: view String) -> Result<Db, String> {
+  match sql.open(path) {
+    Ok(db) => { return Ok(Db { handle: Shared.new(Locked.new(move db)), skew: Shared.new(Atomic<Int>.new(0)) }) }
+    Err(e) => { return Err("cannot open the database: {e}") }
+  }
+}
+
+/// Seconds since the epoch, plus whatever `advance_clock` added (for tests of expiry).
+pub fn now_of(db: view Db) -> Int { return time.unix_secs() + db.skew.get().load() }
+
+impl Db {
+  /// Move this database's clock forward, so that expiry can be tested without waiting.
+  fn advance_clock(view self, seconds: Int) { self.skew.get().add(seconds) }
+
+  fn now(view self) -> Int { return now_of(self) }
+
+  /// Run one statement with its `?` values; the number of rows changed.
+  fn execute(view self, text: view String, args: view sql.Args) -> Result<Int, String> {
+    return self.handle.get().with(|db| { return run(db, text, args) })
+  }
+
+  /// Run one query with its `?` values.
+  fn query(view self, text: view String, args: view sql.Args) -> Result<sql.Rows, String> {
+    return self.handle.get().with(|db| { return ask(db, text, args) })
+  }
+
+  /// Run `work` as one transaction under the lock of the file: it commits when `work` gives Ok and is rolled back
+  /// otherwise, so no other thread sees half of it.
+  fn atomically<T>(view self, work: view fn(mut sql.Database) -> Result<T, String>) -> Result<T, String> {
+    return self.handle.get().with(|db| { return transact(db, work) })
+  }
+}
+
+fn transact<T>(db: mut sql.Database, work: view fn(mut sql.Database) -> Result<T, String>) -> Result<T, String> {
+  let none = sql.args()
+  let begun = run(db, "BEGIN", none)?
+  match work(db) {
+    Ok(value) => {
+      let done = run(db, "COMMIT", none)?
+      return Ok(move value)
+    }
+    Err(problem) => {
+      let undone = run(db, "ROLLBACK", none)
+      return Err(move problem)
+    }
+  }
+}
+
+/// Run one statement inside `Db.atomically`; the number of rows changed.
+pub fn run(db: mut sql.Database, text: view String, args: view sql.Args) -> Result<Int, String> {
+  match db.execute_with(text, args) {
+    Ok(n) => { return Ok(n) }
+    Err(e) => { return Err("{e}") }
+  }
+}
+
+/// Run one query inside `Db.atomically`.
+pub fn ask(db: mut sql.Database, text: view String, args: view sql.Args) -> Result<sql.Rows, String> {
+  match db.query_with(text, args) {
+    Ok(rows) => { return Ok(move rows) }
+    Err(e) => { return Err("{e}") }
+  }
+}
+
+// ---------------------------------------------------------------- what a session keeps
+
+const LONGEST_SESSION: Int = 1048576
+const LONGEST_ID: Int = 128
+
+/// The values one session keeps, as named text. Anything else (numbers, lists) is the program's to write as text.
+pub struct Bag { keys: List<String>, values: List<String> }
+
+derive Clone for Bag
+
+pub fn bag() -> Bag { return Bag { keys: List<String>.new(), values: List<String>.new() } }
+
+impl Bag {
+  /// Keep `value` under `key`, replacing an earlier one.
+  fn set(mut self, key: view String, value: view String) {
+    for i in 0..self.keys.len() {
+      if self.keys.at(i).eq(key) {
+        self.values.set(i, value.clone())
+        return
+      }
+    }
+    self.keys.push(key.clone())
+    self.values.push(value.clone())
+  }
+
+  fn get(view self, key: view String) -> Option<String> {
+    for i in 0..self.keys.len() {
+      if self.keys.at(i).eq(key) { return Some(self.values.at(i).clone()) }
+    }
+    return None
+  }
+
+  /// The value under `key`, or `fallback`.
+  fn get_or(view self, key: view String, fallback: view String) -> String {
+    match self.get(key) {
+      Some(value) => { return value }
+      None => { return fallback.clone() }
+    }
+  }
+
+  fn remove(mut self, key: view String) -> Bool {
+    for i in 0..self.keys.len() {
+      if self.keys.at(i).eq(key) {
+        self.keys.remove(i)
+        self.values.remove(i)
+        return true
+      }
+    }
+    return false
+  }
+
+  fn len(view self) -> Int { return self.keys.len() }
+
+  /// One text that `decode` reads back: for each pair, the byte lengths of key and value, then both.
+  fn encode(view self) -> String {
+    var out = String.new()
+    for i in 0..self.keys.len() {
+      out.push_str("{self.keys.at(i).len()}:{self.values.at(i).len()}:")
+      out.push_str(self.keys.at(i))
+      out.push_str(self.values.at(i))
+    }
+    return out
+  }
+}
+
+fn number_before(text: view String, at: mut Int) -> Option<Int> {
+  let colon = text.find_from(":", at)
+  if colon < 0 || colon == at || colon - at > 9 { return None }
+  var n = 0
+  if !text.slice(at, colon).parse_int(n) || n < 0 { return None }
+  at = colon + 1
+  return Some(n)
+}
+
+/// Read what `Bag.encode` wrote; a damaged text gives Err, never a partial bag.
+pub fn decode(text: view String) -> Result<Bag, String> {
+  var out = bag()
+  var at = 0
+  while at < text.len() {
+    var klen = 0
+    var vlen = 0
+    match number_before(text, at) {
+      Some(n) => { klen = n }
+      None => { return Err("the session data is damaged") }
+    }
+    match number_before(text, at) {
+      Some(n) => { vlen = n }
+      None => { return Err("the session data is damaged") }
+    }
+    let end = at + klen + vlen
+    if end > text.len() || !text.is_boundary(at + klen) || !text.is_boundary(end) { return Err("the session data is damaged") }
+    out.set(text.slice(at, at + klen), text.slice(at + klen, end))
+    at = end
+  }
+  return Ok(move out)
+}
+
+// ---------------------------------------------------------------- the session table
+
+/// The state of each visitor, kept in the table `yarrow_sessions` with an expiry time.
+pub struct Sessions { db: Db, ttl: Int }
+
+derive Clone for Sessions
+
+/// A store of sessions that last `ttl_seconds` after the last `save` or `touch`. Creates the table if it is missing.
+pub fn sessions(db: view Db, ttl_seconds: Int) -> Result<Sessions, String> {
+  if ttl_seconds < 1 { return Err("a session must last at least one second") }
+  let none = sql.args()
+  let table = db.execute("CREATE TABLE IF NOT EXISTS yarrow_sessions (id INTEGER PRIMARY KEY, sid TEXT NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL)", none)?
+  let index = db.execute("CREATE UNIQUE INDEX IF NOT EXISTS yarrow_sessions_sid ON yarrow_sessions (sid)", none)?
+  return Ok(Sessions { db: db.clone(), ttl: ttl_seconds })
+}
+
+fn check_id(sid: view String) -> Result<Bool, String> {
+  if sid.len() == 0 || sid.len() > LONGEST_ID { return Err("a session identifier has 1 to 128 bytes") }
+  return Ok(true)
+}
+
+impl Sessions {
+  /// Write the values of session `sid`, creating it or replacing what it kept, and renew its expiry.
+  fn save(view self, sid: view String, data: view Bag) -> Result<Bool, String> {
+    check_id(sid)?
+    let text = data.encode()
+    if text.len() > LONGEST_SESSION { return Err("the session holds more than 1 MiB") }
+    let now = self.db.now()
+    let until = now + self.ttl
+    return self.db.atomically(|db| {
+      var a = sql.args()
+      a.add(sql.text(text))
+      a.add(sql.int(until))
+      a.add(sql.text(sid))
+      let changed = run(db, "UPDATE yarrow_sessions SET data = ?, expires = ? WHERE sid = ?", a)?
+      if changed == 0 {
+        var b = sql.args()
+        b.add(sql.text(sid))
+        b.add(sql.text(text))
+        b.add(sql.int(now))
+        b.add(sql.int(until))
+        let added = run(db, "INSERT INTO yarrow_sessions (sid, data, created, expires) VALUES (?, ?, ?, ?)", b)?
+      }
+      return Ok(true)
+    })
+  }
+
+  /// The values of session `sid`; None when it does not exist or has expired (an expired one is deleted).
+  fn load(view self, sid: view String) -> Result<Option<Bag>, String> {
+    check_id(sid)?
+    var a = sql.args()
+    a.add(sql.text(sid))
+    let rows = self.db.query("SELECT data, expires FROM yarrow_sessions WHERE sid = ?", a)?
+    if rows.len() == 0 { return Ok(None) }
+    if rows.get_int(0, 1) <= self.db.now() {
+      let gone = self.delete(sid)?
+      return Ok(None)
+    }
+    let bag = decode(rows.get_text(0, 0))?
+    return Ok(Some(move bag))
+  }
+
+  /// Push the expiry of session `sid` to now plus the lifetime. False when there is no live session.
+  fn touch(view self, sid: view String) -> Result<Bool, String> {
+    check_id(sid)?
+    let now = self.db.now()
+    var a = sql.args()
+    a.add(sql.int(now + self.ttl))
+    a.add(sql.text(sid))
+    a.add(sql.int(now))
+    return Ok(self.db.execute("UPDATE yarrow_sessions SET expires = ? WHERE sid = ? AND expires > ?", a)? > 0)
+  }
+
+  /// Forget session `sid`. False when there was none.
+  fn delete(view self, sid: view String) -> Result<Bool, String> {
+    check_id(sid)?
+    var a = sql.args()
+    a.add(sql.text(sid))
+    return Ok(self.db.execute("DELETE FROM yarrow_sessions WHERE sid = ?", a)? > 0)
+  }
+
+  /// Delete every expired session; how many went.
+  fn sweep(view self) -> Result<Int, String> {
+    var a = sql.args()
+    a.add(sql.int(self.db.now()))
+    return self.db.execute("DELETE FROM yarrow_sessions WHERE expires <= ?", a)
+  }
+
+  /// How many sessions have not expired.
+  fn count(view self) -> Result<Int, String> {
+    var a = sql.args()
+    a.add(sql.int(self.db.now()))
+    let rows = self.db.query("SELECT count(*) FROM yarrow_sessions WHERE expires > ?", a)?
+    return Ok(rows.get_int(0, 0))
+  }
+}

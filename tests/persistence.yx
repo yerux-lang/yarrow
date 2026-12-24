@@ -1,0 +1,413 @@
+// Sessions and models on std.sql: storage, expiry, isolation, migrations, and that no value is ever read as SQL.
+import store
+import models
+import std.sql
+import std.fs
+
+fn same(a: String, b: view String) -> Bool { return a.eq(b) }
+
+fn scratch(name: view String) -> String {
+  let path = "/var/tmp/yarrow_test_{name}.db"
+  let _ = fs.remove_file(path)
+  return path
+}
+
+fn open_fresh(name: view String) -> store.Db { return store.open(scratch(name)).unwrap() }
+
+fn one(m: view models.Model) -> List<models.Migration> {
+  var list = List<models.Migration>.new()
+  list.push(models.create_table(1, m))
+  return move list
+}
+
+fn notes() -> models.Model {
+  var m = models.model("notes")
+  m.add(models.text("title").required())
+  m.add(models.integer("stars").default(sql.int(0)))
+  m.add(models.text("slug").unique())
+  m.add(models.real("score"))
+  return move m
+}
+
+test "a bag survives encoding, including separators and multibyte text" {
+  var b = store.bag()
+  b.set("name", "Ana: 3:4:")
+  b.set("ñ", "día ✓")
+  b.set("empty", "")
+  b.set("name", "Ana: 5:5:")
+  assert(b.len() == 3)
+  let back = store.decode(b.encode()).unwrap()
+  assert(same(back.get("name").unwrap(), "Ana: 5:5:"))
+  assert(same(back.get("ñ").unwrap(), "día ✓"))
+  assert(same(back.get("empty").unwrap(), ""))
+  assert(back.get("none").is_none())
+  assert(same(back.get_or("none", "x"), "x"))
+}
+
+test "damaged session data is refused, never half read" {
+  assert(store.decode("3:3:abc").is_err())
+  assert(store.decode("x:1:ab").is_err())
+  assert(store.decode("1:1:a").is_err())
+  assert(store.decode("1:99:ab").is_err())
+  assert(store.decode("-1:1:ab").is_err())
+  assert(store.decode("99999999999:1:ab").is_err())
+  assert(store.decode("1:1:é").is_err())
+  assert(store.decode("").unwrap().len() == 0)
+}
+
+test "a session is saved, loaded, replaced and deleted" {
+  let db = open_fresh("sessions_basic")
+  let s = store.sessions(db, 60).unwrap()
+  assert(s.load("abc").unwrap().is_none())
+  var b = store.bag()
+  b.set("cart", "2 apples")
+  assert(s.save("abc", b).unwrap())
+  assert(same(s.load("abc").unwrap().unwrap().get("cart").unwrap(), "2 apples"))
+  b.set("cart", "3 pears")
+  assert(s.save("abc", b).unwrap())
+  assert(s.count().unwrap() == 1)
+  assert(same(s.load("abc").unwrap().unwrap().get("cart").unwrap(), "3 pears"))
+  assert(s.delete("abc").unwrap())
+  assert(!s.delete("abc").unwrap())
+  assert(s.load("abc").unwrap().is_none())
+}
+
+fn write_ana(path: view String) {
+  let db = store.open(path).unwrap()
+  let s = store.sessions(db, 3600).unwrap()
+  var b = store.bag()
+  b.set("who", "ana")
+  assert(s.save("kept", b).unwrap())
+}
+
+fn migrate_and_close(path: view String, list: view List<models.Migration>, m: view models.Model) {
+  let db = store.open(path).unwrap()
+  assert(models.current_version(db).unwrap() == 0)
+  assert(models.migrate(db, list).unwrap() == 3)
+  assert(models.migrate(db, list).unwrap() == 0)
+  assert(models.current_version(db).unwrap() == 3)
+  var r = m.row()
+  r.set_text("title", "t")
+  r.set_text("body", "b")
+  // the model of version 1 does not know `body`
+  assert(m.insert(db, r).is_err())
+}
+
+test "sessions survive closing and opening the file again" {
+  let path = scratch("sessions_reopen")
+  write_ana(path)
+  let again = store.open(path).unwrap()
+  let s = store.sessions(again, 3600).unwrap()
+  assert(same(s.load("kept").unwrap().unwrap().get("who").unwrap(), "ana"))
+}
+
+test "a session expires, a touch extends it, and a sweep cleans up" {
+  let db = open_fresh("sessions_expiry")
+  let s = store.sessions(db, 100).unwrap()
+  var b = store.bag()
+  b.set("k", "v")
+  assert(s.save("old", b).unwrap())
+  assert(s.save("renewed", b).unwrap())
+  assert(s.save("fresh", b).unwrap())
+  db.advance_clock(60)
+  assert(s.touch("renewed").unwrap())
+  db.advance_clock(60)
+  // "old" and "fresh" are past 100 seconds; "renewed" was touched at 60
+  assert(s.count().unwrap() == 1)
+  assert(!s.touch("old").unwrap())
+  assert(s.load("old").unwrap().is_none())
+  assert(s.load("renewed").unwrap().is_some())
+  assert(s.sweep().unwrap() == 1)
+  db.advance_clock(100)
+  assert(s.load("renewed").unwrap().is_none())
+  assert(s.sweep().unwrap() == 0)
+  assert(s.count().unwrap() == 0)
+}
+
+test "saving renews the expiry" {
+  let db = open_fresh("sessions_renew")
+  let s = store.sessions(db, 100).unwrap()
+  var b = store.bag()
+  b.set("n", "1")
+  assert(s.save("a", b).unwrap())
+  db.advance_clock(90)
+  b.set("n", "2")
+  assert(s.save("a", b).unwrap())
+  db.advance_clock(90)
+  assert(same(s.load("a").unwrap().unwrap().get("n").unwrap(), "2"))
+}
+
+test "one session never sees or changes another" {
+  let db = open_fresh("sessions_isolation")
+  let s = store.sessions(db, 600).unwrap()
+  var ana = store.bag()
+  ana.set("user", "ana")
+  ana.set("secret", "ana-only")
+  var bo = store.bag()
+  bo.set("user", "bo")
+  assert(s.save("sid-ana", ana).unwrap())
+  assert(s.save("sid-bo", bo).unwrap())
+  let seen = s.load("sid-bo").unwrap().unwrap()
+  assert(same(seen.get("user").unwrap(), "bo"))
+  assert(seen.get("secret").is_none())
+  // changing and deleting one leaves the other as it was
+  bo.set("user", "bo2")
+  assert(s.save("sid-bo", bo).unwrap())
+  assert(s.delete("sid-bo").unwrap())
+  let still = s.load("sid-ana").unwrap().unwrap()
+  assert(same(still.get("user").unwrap(), "ana"))
+  assert(same(still.get("secret").unwrap(), "ana-only"))
+  // a pattern or a quote in an identifier selects nothing but itself
+  assert(s.load("sid-%").unwrap().is_none())
+  assert(s.load("x' OR '1'='1").unwrap().is_none())
+  assert(!s.delete("sid-ana' OR 1=1 --").unwrap())
+  assert(s.load("sid-ana").unwrap().is_some())
+  assert(s.count().unwrap() == 1)
+}
+
+test "identifiers and sizes are limited" {
+  let db = open_fresh("sessions_limits")
+  let s = store.sessions(db, 60).unwrap()
+  let b = store.bag()
+  assert(s.save("", b).is_err())
+  assert(s.save(String.from("x").repeat(129), b).is_err())
+  assert(s.save(String.from("x").repeat(128), b).is_ok())
+  var big = store.bag()
+  big.set("k", String.from("v").repeat(1048577))
+  assert(s.save("big", big).is_err())
+  assert(store.sessions(db, 0).is_err())
+}
+
+test "hostile text in a session is stored as text" {
+  let db = open_fresh("sessions_hostile")
+  let s = store.sessions(db, 60).unwrap()
+  var b = store.bag()
+  b.set("note", "'); DROP TABLE yarrow_sessions; --")
+  assert(s.save("h", b).unwrap())
+  assert(same(s.load("h").unwrap().unwrap().get("note").unwrap(), "'); DROP TABLE yarrow_sessions; --"))
+  assert(s.count().unwrap() == 1)
+}
+
+fn write_many(s: store.Sessions, t: Int) {
+  for n in 0..10 {
+    var b = store.bag()
+    b.set("owner", "t{t}")
+    b.set("n", "{n}")
+    let saved = s.save("thread-{t}", b)
+  }
+}
+
+test "threads writing different sessions do not mix them" {
+  let db = open_fresh("sessions_threads")
+  let s = store.sessions(db, 600).unwrap()
+  scope {
+    for t in 0..4 {
+      let mine = s.clone()
+      spawn move { write_many(move mine, t) }
+    }
+  }
+  assert(s.count().unwrap() == 4)
+  for t in 0..4 {
+    let got = s.load("thread-{t}").unwrap().unwrap()
+    assert(same(got.get("owner").unwrap(), "t{t}"))
+    assert(same(got.get("n").unwrap(), "9"))
+  }
+}
+
+test "models: insert, read, update, find, page and delete" {
+  let db = open_fresh("models_crud")
+  let m = notes()
+  assert(models.migrate(db, one(m)).unwrap() == 1)
+  var a = m.row()
+  a.set_text("title", "First")
+  a.set_text("slug", "first")
+  a.set_float("score", 1.5)
+  let id = m.insert(db, a).unwrap()
+  assert(id == 1)
+  var b = m.row()
+  b.set_text("title", "Second")
+  b.set_int("stars", 4)
+  let id2 = m.insert(db, b).unwrap()
+  assert(id2 == 2)
+  let got = m.get(db, id).unwrap().unwrap()
+  assert(got.id == 1)
+  assert(same(got.text("title"), "First"))
+  assert(got.int("stars") == 0)
+  assert(got.float("score") == 1.5)
+  assert(m.get(db, 99).unwrap().is_none())
+  var changed = m.get(db, id2).unwrap().unwrap()
+  changed.set_text("title", "Second, edited")
+  assert(m.update(db, changed).unwrap())
+  assert(same(m.get(db, id2).unwrap().unwrap().text("title"), "Second, edited"))
+  assert(m.get(db, id2).unwrap().unwrap().int("stars") == 4)
+  assert(m.get(db, id2).unwrap().unwrap().is_null("slug"))
+  changed.id = 77
+  assert(!m.update(db, changed).unwrap())
+  assert(m.find(db, "title", sql.text("First"), 10).unwrap().len() == 1)
+  assert(m.find(db, "stars", sql.int(4), 10).unwrap().len() == 1)
+  assert(m.all(db, 10, 0).unwrap().len() == 2)
+  let page = m.all(db, 1, 1).unwrap()
+  assert(page.at(0).id == 2)
+  assert(m.count(db).unwrap() == 2)
+  assert(m.delete(db, id).unwrap())
+  assert(!m.delete(db, id).unwrap())
+  assert(m.count(db).unwrap() == 1)
+}
+
+test "models refuse rows that do not fit, and say why" {
+  let db = open_fresh("models_refuse")
+  let m = notes()
+  assert(models.migrate(db, one(m)).unwrap() == 1)
+  var none = m.row()
+  assert(m.insert(db, none).is_err())
+  var wrong = m.row()
+  wrong.set_text("title", "t")
+  wrong.set_text("stars", "many")
+  assert(m.insert(db, wrong).is_err())
+  var extra = m.row()
+  extra.set_text("title", "t")
+  extra.set_text("nope", "x")
+  assert(m.insert(db, extra).is_err())
+  var ok = m.row()
+  ok.set_text("title", "t")
+  ok.set_text("slug", "same")
+  assert(m.insert(db, ok).is_ok())
+  assert(m.insert(db, ok).is_err())
+  assert(m.count(db).unwrap() == 1)
+  assert(m.find(db, "nope", sql.int(1), 5).is_err())
+  assert(m.find(db, "title = 'x' OR 1", sql.int(1), 5).is_err())
+}
+
+test "a value that looks like SQL is data, in every operation" {
+  let db = open_fresh("models_hostile")
+  let m = notes()
+  assert(models.migrate(db, one(m)).unwrap() == 1)
+  let evil = "x'); DELETE FROM notes; --"
+  var r = m.row()
+  r.set_text("title", evil)
+  let id = m.insert(db, r).unwrap()
+  var keep = m.row()
+  keep.set_text("title", "keep")
+  let id2 = m.insert(db, keep).unwrap()
+  assert(same(m.get(db, id).unwrap().unwrap().text("title"), evil))
+  assert(m.find(db, "title", sql.text("' OR '1'='1"), 10).unwrap().len() == 0)
+  assert(m.find(db, "title", sql.text(evil), 10).unwrap().len() == 1)
+  var edit = m.get(db, id).unwrap().unwrap()
+  edit.set_text("title", "y'; DROP TABLE notes; --")
+  assert(m.update(db, edit).unwrap())
+  assert(m.count(db).unwrap() == 2)
+  assert(same(m.get(db, id2).unwrap().unwrap().text("title"), "keep"))
+}
+
+test "model names that are not plain identifiers are refused" {
+  let db = open_fresh("models_names")
+  var bad = models.model("notes; DROP TABLE x")
+  bad.add(models.text("a"))
+  assert(bad.check().is_err())
+  assert(bad.insert(db, bad.row()).is_err())
+  var upper = models.model("notes")
+  upper.add(models.text("Title"))
+  assert(upper.check().is_err())
+  var reserved = models.model("notes")
+  reserved.add(models.text("id"))
+  assert(reserved.check().is_err())
+  var twice = models.model("notes")
+  twice.add(models.text("a"))
+  twice.add(models.text("a"))
+  assert(twice.check().is_err())
+  assert(models.model("empty").check().is_err())
+  var digit = models.model("notes")
+  digit.add(models.text("1a"))
+  assert(digit.check().is_err())
+}
+
+test "migrations run once, in order, all or nothing" {
+  let path = scratch("migrations")
+  let m = notes()
+  var list = List<models.Migration>.new()
+  list.push(models.create_table(1, m))
+  list.push(models.add_column(2, "notes", models.text("body")))
+  list.push(models.migration(3, "index titles").step("CREATE INDEX IF NOT EXISTS notes_title ON notes (title)"))
+  migrate_and_close(path, list, m)
+  let db = store.open(path).unwrap()
+  assert(models.current_version(db).unwrap() == 3)
+  let rows = db.query("SELECT count(*) FROM yarrow_migrations", sql.args()).unwrap()
+  assert(rows.get_int(0, 0) == 3)
+}
+
+test "a failing migration changes nothing and stops the ones after it" {
+  let db = open_fresh("migrations_fail")
+  let m = notes()
+  var list = List<models.Migration>.new()
+  list.push(models.create_table(1, m))
+  list.push(models.migration(2, "half").step("ALTER TABLE notes ADD COLUMN extra TEXT").step("ALTER TABLE missing ADD COLUMN x TEXT"))
+  list.push(models.migration(3, "never").step("ALTER TABLE notes ADD COLUMN later TEXT"))
+  assert(models.migrate(db, list).is_err())
+  assert(models.current_version(db).unwrap() == 1)
+  // migration 2 left no `extra` column behind
+  assert(db.query("SELECT extra FROM notes", sql.args()).is_err())
+  assert(db.query("SELECT later FROM notes", sql.args()).is_err())
+  // after fixing the list the same database carries on from version 1
+  list.set(1, models.add_column(2, "notes", models.text("extra")))
+  list.set(2, models.add_column(3, "notes", models.text("later")))
+  assert(models.migrate(db, list).unwrap() == 2)
+  assert(db.query("SELECT extra, later FROM notes", sql.args()).is_ok())
+}
+
+test "migrations that do not fit the database are refused before anything runs" {
+  let db = open_fresh("migrations_mismatch")
+  let m = notes()
+  var list = List<models.Migration>.new()
+  list.push(models.create_table(1, m))
+  list.push(models.add_column(2, "notes", models.text("body")))
+  assert(models.migrate(db, list).unwrap() == 2)
+  // a database newer than the program
+  var older = List<models.Migration>.new()
+  older.push(models.create_table(1, m))
+  assert(models.migrate(db, older).is_err())
+  // the same number under another name
+  var other = List<models.Migration>.new()
+  other.push(models.create_table(1, m))
+  other.push(models.add_column(2, "notes", models.text("other")))
+  assert(models.migrate(db, other).is_err())
+  // gaps, bad numbers and empty steps
+  var gap = List<models.Migration>.new()
+  gap.push(models.create_table(2, m))
+  assert(models.migrate(open_fresh("migrations_gap"), gap).is_err())
+  var empty = List<models.Migration>.new()
+  empty.push(models.migration(1, "nothing"))
+  assert(models.migrate(open_fresh("migrations_empty"), empty).is_err())
+}
+
+test "a transaction that fails is rolled back and leaves the file usable" {
+  let db = open_fresh("transactions")
+  let m = notes()
+  assert(models.migrate(db, one(m)).unwrap() == 1)
+  let outcome = db.atomically(|conn| {
+    var a = sql.args()
+    a.add(sql.text("inside"))
+    let n = store.run(conn, "INSERT INTO notes (title) VALUES (?)", a)?
+    let boom = store.run(conn, "INSERT INTO nowhere (x) VALUES (1)", sql.args())?
+    return Ok(true)
+  })
+  assert(outcome.is_err())
+  assert(m.count(db).unwrap() == 0)
+  var r = m.row()
+  r.set_text("title", "after")
+  assert(m.insert(db, r).is_ok())
+}
+
+test "models and sessions share one file and one lock" {
+  let db = open_fresh("together")
+  let m = notes()
+  assert(models.migrate(db, one(m)).unwrap() == 1)
+  let s = store.sessions(db, 60).unwrap()
+  var b = store.bag()
+  b.set("draft", "hello")
+  assert(s.save("one", b).unwrap())
+  var r = m.row()
+  r.set_text("title", "saved")
+  assert(m.insert(db, r).is_ok())
+  assert(s.count().unwrap() == 1)
+  assert(m.count(db).unwrap() == 1)
+}

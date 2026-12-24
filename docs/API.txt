@@ -30,6 +30,81 @@ forms: fn textarea(name: view String, label: view String) -> Field
 forms: fn toggle(name: view String, caption: view String) -> Field
 forms: struct Field
 forms: struct Form
+models: Column.fn default(self, value: sql.Value) -> Column
+models: Column.fn required(self) -> Column
+models: Column.fn unique(self) -> Column
+models: Kind.Blob
+models: Kind.Integer
+models: Kind.Real
+models: Kind.Text
+models: Migration.fn step(self, statement: view String) -> Migration
+models: Model.fn add(mut self, col: Column)
+models: Model.fn all(view self, db: view store.Db, limit: Int, offset: Int) -> Result<List<Row>, String>
+models: Model.fn check(view self) -> Result<Bool, String>
+models: Model.fn count(view self, db: view store.Db) -> Result<Int, String>
+models: Model.fn create_sql(view self) -> String
+models: Model.fn delete(view self, db: view store.Db, id: Int) -> Result<Bool, String>
+models: Model.fn find(view self, db: view store.Db, name: view String, value: sql.Value, limit: Int) -> Result<List<Row>, String>
+models: Model.fn get(view self, db: view store.Db, id: Int) -> Result<Option<Row>, String>
+models: Model.fn insert(view self, db: view store.Db, row: view Row) -> Result<Int, String>
+models: Model.fn names_sql(view self) -> String
+models: Model.fn position(view self, name: view String) -> Int
+models: Model.fn read(view self, rows: view sql.Rows, at: Int) -> Row
+models: Model.fn read_all(view self, rows: view sql.Rows) -> List<Row>
+models: Model.fn row(view self) -> Row
+models: Model.fn update(view self, db: view store.Db, row: view Row) -> Result<Bool, String>
+models: Model.fn values_of(view self, row: view Row) -> Result<List<sql.Value>, String>
+models: Row.fn float(view self, name: view String) -> Float
+models: Row.fn get(view self, name: view String) -> sql.Value
+models: Row.fn int(view self, name: view String) -> Int
+models: Row.fn is_null(view self, name: view String) -> Bool
+models: Row.fn set(mut self, name: view String, value: sql.Value)
+models: Row.fn set_float(mut self, name: view String, value: Float)
+models: Row.fn set_int(mut self, name: view String, value: Int)
+models: Row.fn set_text(mut self, name: view String, value: view String)
+models: Row.fn text(view self, name: view String) -> String
+models: enum Kind
+models: fn add_column(version: Int, table: view String, col: view Column) -> Migration
+models: fn blob(name: view String) -> Column
+models: fn create_table(version: Int, model: view Model) -> Migration
+models: fn current_version(db: view store.Db) -> Result<Int, String>
+models: fn integer(name: view String) -> Column
+models: fn migrate(db: view store.Db, list: view List<Migration>) -> Result<Int, String>
+models: fn migration(version: Int, name: view String) -> Migration
+models: fn model(table: view String) -> Model
+models: fn real(name: view String) -> Column
+models: fn text(name: view String) -> Column
+models: struct Column
+models: struct Migration
+models: struct Model
+models: struct Row
+store: Bag.fn encode(view self) -> String
+store: Bag.fn get(view self, key: view String) -> Option<String>
+store: Bag.fn get_or(view self, key: view String, fallback: view String) -> String
+store: Bag.fn len(view self) -> Int
+store: Bag.fn remove(mut self, key: view String) -> Bool
+store: Bag.fn set(mut self, key: view String, value: view String)
+store: Db.fn advance_clock(view self, seconds: Int)
+store: Db.fn atomically<T>(view self, work: view fn(mut sql.Database) -> Result<T, String>) -> Result<T, String>
+store: Db.fn execute(view self, text: view String, args: view sql.Args) -> Result<Int, String>
+store: Db.fn now(view self) -> Int
+store: Db.fn query(view self, text: view String, args: view sql.Args) -> Result<sql.Rows, String>
+store: Sessions.fn count(view self) -> Result<Int, String>
+store: Sessions.fn delete(view self, sid: view String) -> Result<Bool, String>
+store: Sessions.fn load(view self, sid: view String) -> Result<Option<Bag>, String>
+store: Sessions.fn save(view self, sid: view String, data: view Bag) -> Result<Bool, String>
+store: Sessions.fn sweep(view self) -> Result<Int, String>
+store: Sessions.fn touch(view self, sid: view String) -> Result<Bool, String>
+store: fn ask(db: mut sql.Database, text: view String, args: view sql.Args) -> Result<sql.Rows, String>
+store: fn bag() -> Bag
+store: fn decode(text: view String) -> Result<Bag, String>
+store: fn now_of(db: view Db) -> Int
+store: fn open(path: view String) -> Result<Db, String>
+store: fn run(db: mut sql.Database, text: view String, args: view sql.Args) -> Result<Int, String>
+store: fn sessions(db: view Db, ttl_seconds: Int) -> Result<Sessions, String>
+store: struct Bag
+store: struct Db
+store: struct Sessions
 tables: Table.fn handle(mut self, key: view String, event: view yarrow.Event) -> Bool
 tables: Table.fn render(view self, key: view String, headers: view List<String>, rows: view List<List<String>>) -> ui.Node
 tables: fn table(size: Int) -> Table

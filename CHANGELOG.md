@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `yarrow.store`: a database file shared by threads, `Bag` values and `Sessions` (save, load, touch, delete, sweep) in a table with expiry.
+- `yarrow.models`: declarative models with CRUD and versioned migrations on `std.sql`; example `libreta`.
 - `State.then`: event chaining on the same copy of the state, at most 4 steps, all or nothing.
 - `*name` as the last segment of a page path takes the rest of the path; `Pages.missing`: a 404 page that takes no session.
 - `Upload.kind`, `accepts` and `safe_name`: judge a file by its bytes and store it under a safe name.
