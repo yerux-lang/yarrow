@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `State.resume_session`, `save_session` and `end_session`: the state bound to the session cookie in storage of your
+  own (`yarrow.store.sessions`), so that it survives a restart. Optional; without them nothing changes.
 - `yarrow.store`: a database file shared by threads, `Bag` values and `Sessions` (save, load, touch, delete, sweep) in a table with expiry.
 - `yarrow.models`: declarative models with CRUD and versioned migrations on `std.sql`; example `libreta`.
 - `State.then`: event chaining on the same copy of the state, at most 4 steps, all or nothing.

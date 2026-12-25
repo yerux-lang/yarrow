@@ -210,10 +210,13 @@ yarrow: Pages.fn missing(mut self, title: view String, display: shared fn(view S
 yarrow: Params.fn get(view self, name: view String) -> String
 yarrow: State.fn announce(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn committed(view self, page: view String, event: view Event)
+yarrow: State.fn end_session(view self, sid: view String) -> Result<Bool, String>
 yarrow: State.fn load(mut self, page: view String) -> Result<Bool, String>
 yarrow: State.fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn redirect(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn renew(view self, page: view String, event: view Event) -> Bool
+yarrow: State.fn resume_session(mut self, sid: view String) -> Result<Bool, String>
+yarrow: State.fn save_session(view self, sid: view String) -> Result<Bool, String>
 yarrow: State.fn then(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String>

@@ -162,6 +162,20 @@ optional methods of `State` do the rest:
 When `prepare` answers `Ok(true)`, `update` works on the copy it filled; if another event of the same session was
 committed in between, the answer is 409. See [accounts](examples/accounts/).
 
+## State that survives a restart
+
+State lives in memory. Three more optional methods of `State` bind it to the session cookie in storage of your
+own, and `yarrow.store.sessions` is made for that: keep it in the state, shared through `app_from`.
+
+| | |
+| --- | --- |
+| `resume_session(sid)` | a valid cookie names a session not in memory: fill the new state and answer `Ok(true)` |
+| `save_session(sid)` | after a committed event, with the latest state; saves run one at a time |
+| `end_session(sid)` | `renew` gave the session a new identifier: delete the old one |
+
+What is saved, and as what, is yours to choose; how long a session can be resumed is the time of your store.
+[tests/resume.yx](tests/resume.yx) is a complete example.
+
 ## WebSocket
 
 `site.use_websocket()` pushes live pages over a WebSocket instead of server-sent events, to which the page falls
@@ -331,7 +345,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Data | table (sorting, search, paging), badge, callout, progress, bar, line, area and pie charts, icons, keyed lists, markdown | editable data grid |
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
-| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`) | binding the store to the cookie session automatically, relations and querysets, custom API routes, roles, OAuth |
+| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`), state bound to the cookie session through `resume_session`, `save_session` and `end_session` | relations and querysets, custom API routes, roles, OAuth |
 | Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk, libreta (models, migrations and sessions on a database) | |
 

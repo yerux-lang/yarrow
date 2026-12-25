@@ -1,0 +1,108 @@
+// mode: run
+// The state of a visitor kept in `yarrow.store` under the session of the cookie.
+import yarrow
+import store
+import testing
+import ui
+import std.fs
+import std.http.server
+
+struct Site { clicks: Int, saved: store.Sessions }
+derive Clone for Site
+
+fn home(state: view Site) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Clicks: {state.clicks}"))
+  screen.append(ui.button("+1", "add", ""))
+  return move screen
+}
+
+impl yarrow.State for Site {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("add") { self.clicks = self.clicks + 1 }
+    return Ok(true)
+  }
+
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool { return event.action.eq("renew") }
+
+  fn resume_session(mut self, sid: view String) -> Result<Bool, String> {
+    match self.saved.load(sid)? {
+      Some(kept) => {
+        var number = 0
+        if !kept.get_or("clicks", "0").parse_int(number) { return Ok(false) }
+        self.clicks = number
+        return Ok(true)
+      }
+      None => { return Ok(false) }
+    }
+  }
+
+  fn save_session(view self, sid: view String) -> Result<Bool, String> {
+    var kept = store.bag()
+    kept.set("clicks", "{self.clicks}")
+    return self.saved.save(sid, kept)
+  }
+
+  fn end_session(view self, sid: view String) -> Result<Bool, String> { return self.saved.delete(sid) }
+}
+
+// a server started over the same database, as after a restart
+fn started(db: view store.Db) -> yarrow.App<Site> {
+  var routes = yarrow.pages<Site>()
+  let _ = routes.add("/", "Clicks", home)
+  let saved = store.sessions(db, 3600).unwrap()
+  return yarrow.app_from(move routes, Site { clicks: 0, saved: move saved }, "a secret of at least thirty-two bytes").unwrap()
+}
+
+fn database(name: view String) -> store.Db {
+  let path = "/tmp/yarrow-resume-{name}.db"
+  let _ = fs.remove_file(path)
+  return store.open(path).unwrap()
+}
+
+test "the state comes back with the cookie after a restart" {
+  let db = database("restart")
+  var visitor = testing.browser()
+  let first = server.test_client(started(db))
+  assert(testing.open(first, visitor, "/").status == 200)
+  assert(testing.send(first, visitor, "/", "click", "add", "").status == 200)
+  assert(testing.send(first, visitor, "/", "click", "add", "").status == 200)
+  // an event reaches the new server before any page does
+  let second = server.test_client(started(db))
+  let reply = testing.send(second, visitor, "/", "click", "add", "")
+  assert(reply.status == 200)
+  assert(reply.body.contains("Clicks: 3"))
+  let third = server.test_client(started(db))
+  let page = testing.open(third, visitor, "/")
+  assert(page.body.contains("Clicks: 3"))
+  assert(testing.header(page, "Set-Cookie").is_empty())
+}
+
+test "a renewed session cannot be resumed with the old cookie" {
+  let db = database("renew")
+  var visitor = testing.browser()
+  let first = server.test_client(started(db))
+  assert(testing.open(first, visitor, "/").status == 200)
+  assert(testing.send(first, visitor, "/", "click", "add", "").status == 200)
+  var before = testing.browser()
+  before.cookie = visitor.cookie.clone()
+  before.token = visitor.token.clone()
+  let reply = testing.send(first, visitor, "/", "click", "renew", "")
+  assert(reply.status == 200)
+  let _ = testing.follow(visitor, reply)
+  let second = server.test_client(started(db))
+  assert(testing.send(second, before, "/", "click", "add", "").status == 401)
+  let kept = testing.send(second, visitor, "/", "click", "add", "")
+  assert(kept.body.contains("Clicks: 2"))
+}
+
+test "a session nothing was saved for starts anew" {
+  let db = database("none")
+  var visitor = testing.browser()
+  let first = server.test_client(started(db))
+  assert(testing.open(first, visitor, "/").status == 200)
+  let second = server.test_client(started(db))
+  assert(testing.send(second, visitor, "/", "click", "add", "").status == 401)
+  let page = testing.open(second, visitor, "/")
+  assert(!testing.header(page, "Set-Cookie").is_empty())
+}

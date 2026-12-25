@@ -146,6 +146,22 @@ pub trait State {
   /// True after an event that changes who the visitor is (signing in or out): the session gets a new identifier,
   /// so that one planted or seen before is worth nothing.
   fn renew(view self, page: view String, event: view Event) -> Bool { return false }
+
+  // The three below bind the state to the session cookie in storage of your own, so that it outlives the memory
+  // of the process: `yarrow.store.sessions` is made for it, kept in the state as `app_from` shares it.
+
+  /// Called on a new state when a valid cookie names a session that is not in memory (after a restart, or when
+  /// it made room for others). Ok(true) says the state now holds what was saved, and the visitor goes on with the
+  /// same session; Ok(false), the default, starts a new one. Err answers 503.
+  fn resume_session(mut self, sid: view String) -> Result<Bool, String> { return Ok(false) }
+
+  /// Called after a committed event with the latest state of the session. Saves run one at a time, so keep it
+  /// short. An Err is printed and the visitor goes on with the state in memory.
+  fn save_session(view self, sid: view String) -> Result<Bool, String> { return Ok(false) }
+
+  /// Called when `renew` gives the session a new identifier: forget what was saved under the old one, which
+  /// otherwise stays good until it expires.
+  fn end_session(view self, sid: view String) -> Result<Bool, String> { return Ok(false) }
 }
 
 /// What the `:name` segments of a page's path took.
@@ -339,6 +355,8 @@ pub struct App<S> {
   largest: Int,
   /// whether live pages are pushed over a WebSocket rather than server-sent events
   sockets: Bool,
+  /// held while a session is saved, ended or resumed, so that an ended one does not come back
+  saving: Atomic<Bool>,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
@@ -354,7 +372,7 @@ pub fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App
 fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<App<S>, String> {
   if secret.len() < 32 { return Err("the session key needs at least 32 bytes") }
   return Ok(App<S> {
-    sockets: false,
+    sockets: false, saving: Atomic<Bool>.new(false),
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     secure_cookies: false,
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
@@ -523,6 +541,54 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
     states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0 })
     return true
   })
+}
+
+// The session `id` as memory has it, else as `resume_session` brings it back.
+fn found<S: Clone + State>(app: view App<S>, id: view String) -> Result<Option<Held<S>>, String> {
+  let known = snapshot(app, id)
+  if known.is_some() { return Ok(move known) }
+  var state = match app.start {
+    Made(init) => { init() }
+    Copied(seed) => { seed.clone() }
+  }
+  take_turn(app)
+  defer app.saving.store(false)
+  // another request may have brought it back first: that one is kept
+  if state.resume_session(id)? { let _ = register(app, id, state) }
+  return Ok(snapshot(app, id))
+}
+
+// one save, end or resume of a session at a time (a lock cannot be held while taking the one of the sessions)
+fn take_turn<S>(app: view App<S>) {
+  while !app.saving.compare_swap(false, true) { time.sleep(time.millis(1)) }
+}
+
+// writes the session through `save_session`, ending `old` first when the identifier changed
+fn persist<S: Clone + State>(app: view App<S>, state: view S, old: view String, next: view Option<String>) {
+  take_turn(app)
+  defer app.saving.store(false)
+  var id = old.clone()
+  match next {
+    Some(fresh_id) => {
+      match state.end_session(old) {
+        Ok(_) => {}
+        Err(problem) => { print("yarrow: a session was not ended: {problem}") }
+      }
+      // a request with the old cookie may have resumed it meanwhile
+      app.states.with(|states| { let _ = states.remove(old) })
+      id = fresh_id.clone()
+    }
+    None => {}
+  }
+  match snapshot(app, id) {
+    Some(held) => {
+      match held.state.save_session(id) {
+        Ok(_) => {}
+        Err(problem) => { print("yarrow: a session was not saved: {problem}") }
+      }
+    }
+    None => {}
+  }
 }
 
 const MAX_FIELDS: Int = 128
@@ -802,7 +868,14 @@ fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version
 fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
   match cookie(app, req) {
     Some(id) => {
-      match snapshot(app, id) {
+      let known = match found(app, id) {
+        Ok(value) => { move value }
+        Err(problem) => {
+          print("yarrow: a session was not resumed: {problem}")
+          return server.text(503, "session service unavailable")
+        }
+      }
+      match known {
         Some(held) => {
           match opened(app, id, held.state.clone(), held.version, req.path) {
             Ok(state) => { return visit(app, page, id, state, false, req.path) }
@@ -839,7 +912,14 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Err(problem) => { return server.text(400, problem) }
   }
   if !crypto.constant_time_eq(data.token, csrf(app, id)) { return server.text(403, "invalid event token") }
-  let held = match snapshot(app, id) {
+  let known = match found(app, id) {
+    Ok(value) => { move value }
+    Err(problem) => {
+      print("yarrow: a session was not resumed: {problem}")
+      return server.text(503, "session service unavailable")
+    }
+  }
+  let held = match move known {
     Some(value) => { move value }
     None => { return server.text(401, "session expired") }
   }
@@ -859,7 +939,10 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Updated.Stale => { return server.text(409, "the page changed meanwhile; try again") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
     Updated.Value(state, said, committed, next_session) => {
-      if committed { state.committed(req.path, data.event) }
+      if committed {
+        state.committed(req.path, data.event)
+        persist(app, state, id, next_session)
+      }
       match said {
         Some(line) => {
           let hub = app.hub()
@@ -1013,9 +1096,14 @@ impl < S: Clone + State > server.Handler for App<S> {
     if origins > 1 { return false }
     match cookie(self, req) {
       Some(id) => {
-        match snapshot(self, id) {
-          Some(held) => { return denied(self.routes.entries.at(index), held.state).is_none() }
-          None => { return false }
+        match found(self, id) {
+          Ok(known) => {
+            match known {
+              Some(held) => { return denied(self.routes.entries.at(index), held.state).is_none() }
+              None => { return false }
+            }
+          }
+          Err(_) => { return false }
         }
       }
       None => { return false }
@@ -1059,6 +1147,8 @@ impl < S: Clone + State > server.Handler for App<S> {
     if self.streaming.add(1) >= self.max_streams {
       let refused = out.start(503, "text/plain")
     } else {
+      // after a restart the stream is what comes back first; a session that cannot be resumed ends it
+      let _ = found(self, id)
       push(self, page, id, req.path, out)
     }
     let before = self.streaming.add(-1)
