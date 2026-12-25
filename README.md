@@ -8,7 +8,7 @@ events and puts the answer in place; live pages are pushed over server-sent even
 
 ## Install
 
-You need Yerux 3.4.0 or later:
+You need Yerux 3.5.0 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
