@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tests for `widgets.toast`. No change of behavior.
+
 ## 1.1.0
 
 State that survives a restart, models on `std.sql`, more widgets and events. Needs Yerux 3.5.0 or newer.

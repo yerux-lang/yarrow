@@ -93,3 +93,42 @@ test "layout and overlay widgets" {
   assert(drawer.contains("rx-drawer"))
   assert(drawer.contains("aria-modal=\"true\""))
 }
+
+struct Notes { saved: Int }
+derive Clone for Notes
+
+fn no_notes() -> Notes { return Notes { saved: 0 } }
+
+fn notes(state: view Notes) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.button("Save", "save", ""))
+  if state.saved > 0 { screen.append(widgets.toast("Saved <{state.saved}>")) }
+  return move screen
+}
+
+impl yarrow.State for Notes {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.saved = self.saved + 1
+    return Ok(true)
+  }
+}
+
+test "a toast is an escaped status note that appears with what it announces" {
+  let html = ui.render(widgets.toast("<b>done</b> \"now\""))
+  assert(html.contains("role=\"status\""))
+  assert(html.contains("rx-toast"))
+  assert(html.contains("data-rx-key=\"toast\""))
+  assert(html.contains("&lt;b&gt;done&lt;/b&gt;") && !html.contains("<b>"))
+  var routes = yarrow.pages<Notes>()
+  let added = routes.add("/", "Notes", notes)
+  var app = yarrow.app(move routes, no_notes, "a secret of at least thirty-two bytes").unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(site, visitor, "/")
+  // the styles of the page place it in a corner, and it is not there yet
+  assert(page.body.contains(".rx-toast{{position:fixed"))
+  assert(!page.body.contains("role=\"status\" data-rx-key=\"toast\"") && !page.body.contains("Saved &lt;"))
+  let after = testing.send(site, visitor, "/", "click", "save", "")
+  assert(after.body.contains("Saved &lt;1&gt;"))
+  assert(after.body.contains("rx-toast"))
+}
