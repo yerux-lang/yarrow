@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
+
+State that survives a restart, models on `std.sql`, more widgets and events. Needs Yerux 3.5.0 or newer.
 
 - `State.resume_session`, `save_session` and `end_session`: the state bound to the session cookie in storage of your
   own (`yarrow.store.sessions`), so that it survives a restart. Optional; without them nothing changes.
@@ -11,13 +13,22 @@
 - `Upload.kind`, `accepts` and `safe_name`: judge a file by its bytes and store it under a safe name.
 - `widgets.pie_chart`, `area_chart`, `icon` and `theme_scope`.
 - Limits: 128 fields and 8192 bytes of value per event; published lines are cut to 4096 bytes.
-
 - `Node.on_key` (Enter and arrows) and `Node.on_blur`; the script ignores keys while text is composed.
 - `Pages.describe`: a `meta` description per page.
 - `widgets.grid_auto`, `spacer`, `drawer`, `menu` and `tooltip`; Tab stays inside a modal or drawer.
 - `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin` on every answer.
 - Fix: an `input` wrote its extra attributes twice; a disclosure the visitor opened closed on the next update.
-- Tested with Yerux 3.2.7.
+- Documentation website built from `docs/`.
+
+### Check when updating
+
+- Every answer now carries `Referrer-Policy: no-referrer` and `Cross-Origin-Opener-Policy: same-origin`.
+
+### Experimental and limits
+
+- Experimental underneath: `yarrow.store` and `yarrow.models` (`std.sql`): one process holds the file, and the models have no relations.
+- State and announcements live in memory, in one process; sessions are bounded (1024 unless changed).
+- No TLS: put a proxy in front. No project command line or hot reload.
 
 ## 1.0.0
 
