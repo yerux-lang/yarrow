@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0
+
 - Jobs that go on after the answer: `State.task` names one, `State.work` does a step of it outside every lock and
   `State.progress` takes in what it reported; live pages are pushed after each step. `App.use_task_workers`,
   `App.limit_task_steps`, `yarrow.run_tasks` and `testing.run_tasks`.
