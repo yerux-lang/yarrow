@@ -5,9 +5,9 @@ import std.http
 import std.net
 import std.websocket
 
-pub struct Browser { cookie: String, token: String }
+pub struct Browser { cookie: String, token: String, jar: List<(String, String)> }
 
-pub fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new() } }
+pub fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new(), jar: List<(String, String)>.new() } }
 
 pub fn header(answer: view server.Response, name: view String) -> String {
   for i in 0..answer.headers.len() {
@@ -16,16 +16,60 @@ pub fn header(answer: view server.Response, name: view String) -> String {
   return String.new()
 }
 
+/// The value, as sent, of the cookie of `State.cookie_vars` named `name`; "" when the browser holds none.
+pub fn kept(visitor: view Browser, name: view String) -> String {
+  for i in 0..visitor.jar.len() {
+    let held = visitor.jar.at(i).0.clone()
+    if held.eq("yarrow_v_{name}") || held.eq("__Host-yarrow_v_{name}") { return visitor.jar.at(i).1.clone() }
+  }
+  return String.new()
+}
+
+// keeps what `answer` set: the session in `cookie`, the cookies of the application in `jar`
+fn take_cookies(visitor: mut Browser, answer: view server.Response) {
+  for i in 0..answer.headers.len() {
+    if !answer.headers.at(i).0.to_lower().eq("set-cookie") { continue }
+    let line = answer.headers.at(i).1.clone()
+    let pair = line.slice(0, line.find(";"))
+    if pair.find("yarrow_v_") < 0 {
+      visitor.cookie = move pair
+      continue
+    }
+    let eq = pair.find("=")
+    let name = pair.slice(0, eq)
+    var held = List<(String, String)>.new()
+    for k in 0..visitor.jar.len() {
+      if !visitor.jar.at(k).0.eq(name) { held.push((visitor.jar.at(k).0.clone(), visitor.jar.at(k).1.clone())) }
+    }
+    if eq + 1 < pair.len() { held.push((move name, pair.slice(eq + 1, pair.len()))) }
+    visitor.jar = move held
+  }
+}
+
+/// The `Cookie` header this browser sends.
+pub fn cookies(visitor: view Browser) -> String {
+  var out = visitor.cookie.clone()
+  for i in 0..visitor.jar.len() {
+    if !out.is_empty() { out.push_str("; ") }
+    out.push_str("{visitor.jar.at(i).0}={visitor.jar.at(i).1}")
+  }
+  return move out
+}
+
+/// Runs the jobs that events started (`State.task`) to their end; gives the number of steps.
+pub fn run_tasks<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>) -> Int {
+  return yarrow.run_tasks(client.handler)
+}
+
 fn request<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, raw: view String) -> server.Response {
   return client.request(raw).unwrap()
 }
 
 /// GET `path`, remembering the cookie and the token of the page.
 pub fn open<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: mut Browser, path: view String) -> server.Response {
-  let answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\n\r\n")
+  let answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\n\r\n")
   if answer.status != 200 { return move answer }
-  let set = header(answer, "Set-Cookie")
-  if !set.is_empty() { visitor.cookie = set.slice(0, set.find(";")) }
+  take_cookies(visitor, answer)
   let prefix = String.from("data-rx-token=\"")
   let at = answer.body.find(prefix)
   if at >= 0 { visitor.token = answer.body.slice(at + prefix.len(), at + prefix.len() + 64) }
@@ -34,7 +78,7 @@ pub fn open<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S
 
 /// POST a urlencoded body as it is.
 pub fn post<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, body: view String) -> server.Response {
-  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
 }
 
 /// An event as the page sends it: `kind` is "click", "change" or "submit"; `fields` is `a=1&b=2`.
@@ -44,7 +88,7 @@ pub fn send<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S
 
 /// The event stream of a live page; give the app `live_for(0)` so that it ends.
 pub fn listen<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String) -> server.Response {
-  return request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nAccept: text/event-stream\r\n\r\n")
+  return request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nAccept: text/event-stream\r\n\r\n")
 }
 
 /// Submit the form `action` with one file, as the page does.
@@ -58,14 +102,13 @@ pub fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App
     body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{head.at(i).0}\"\r\n\r\n{head.at(i).1}\r\n")
   }
   body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--rx--\r\n")
-  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {visitor.cookie}\r\nContent-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nContent-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
 }
 
 /// Takes what the answer to an event changed for the visitor (the new session after `State.renew`) and, when it
 /// sends them elsewhere, gives that path; "" otherwise.
 pub fn follow(visitor: mut Browser, answer: view server.Response) -> String {
-  let set = header(answer, "Set-Cookie")
-  if !set.is_empty() { visitor.cookie = set.slice(0, set.find(";")) }
+  take_cookies(visitor, answer)
   let token = header(answer, "X-Yarrow-Token")
   if !token.is_empty() { visitor.token = move token }
   let to = header(answer, "X-Yarrow-Location")

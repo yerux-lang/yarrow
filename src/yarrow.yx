@@ -2,6 +2,7 @@
 import browser_script
 import ui
 import std.crypto
+import std.fs
 import std.hash
 import std.io
 import std.http.server
@@ -162,6 +163,47 @@ pub trait State {
   /// Called when `renew` gives the session a new identifier: forget what was saved under the old one, which
   /// otherwise stays good until it expires.
   fn end_session(view self, sid: view String) -> Result<Bool, String> { return Ok(false) }
+
+  // Work that goes on after the answer. See `report`.
+
+  /// The name (1 to 64 bytes) of the job to start after a committed event. A job already under way for this session
+  /// is not started again.
+  fn task(view self, page: view String, event: view Event) -> Option<String> { return None }
+
+  /// One step of the job `job`, run by a worker outside every lock on a copy of the latest state of the session, so
+  /// it may take long. `step` counts from 0. Some(report(..)) hands a result to `progress` and asks for the next
+  /// step; None ends the job.
+  fn work(view self, page: view String, job: view String, step: Int) -> Option<Event> { return None }
+
+  /// Takes in what `work` reported, under the session lock: keep it quick. Ok(true) commits, and live pages are
+  /// pushed again; Ok(false) leaves the state and goes on; Err ends the job. Its `event.kind` is "task", and no
+  /// browser can call it.
+  fn progress(mut self, page: view String, event: view Event) -> Result<Bool, String> {
+    return Err("this state takes no results of jobs")
+  }
+
+  // What the browser keeps between sessions. Names are letters, digits and `_`, at most 64 bytes, and at most 16 of
+  // each kind; a value holds at most 2048 bytes as sent (percent-encoded), and "" removes it. The visitor can read
+  // and change both: check what comes back, and never take it as proof of who they are.
+
+  /// Cookies (`HttpOnly`, kept a year) as the state has them, written on each page and event answer.
+  fn cookie_vars(view self) -> List<(String, String)> { return List<(String, String)>.new() }
+
+  /// Called for a new session, before `load`, with the cookies of `cookie_vars` that the browser sent back.
+  /// Ok(true) keeps the changed state.
+  fn restore_cookies(mut self, jar: view Params) -> Result<Bool, String> { return Ok(false) }
+
+  /// Entries of `localStorage` as the state has them, written by the page script after each event.
+  fn local_vars(view self) -> List<(String, String)> { return List<(String, String)>.new() }
+
+  /// Called once for a new session with what the page found in `localStorage` under the names of `local_vars`.
+  /// Ok(true) keeps the changed state.
+  fn restore_local(mut self, page: view String, stored: view Params) -> Result<Bool, String> { return Ok(false) }
+}
+
+/// What a step of `State.work` hands to `State.progress`.
+pub fn report(action: view String, value: view String) -> Event {
+  return Event { kind: String.from("task"), action: action.clone(), value: value.clone(), fields: List<(String, String)>.new() }
 }
 
 /// What the `:name` segments of a page's path took.
@@ -285,14 +327,7 @@ impl < S > Pages<S> {
   }
 
   fn register(mut self, path: view String, title: view String, display: Display<S>) -> Result<Bool, String> {
-    if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") {
-      return Err("invalid page path")
-    }
-    // a `*` segment takes the rest, so it can only be the last one
-    let parts = path.split("/")
-    for i in 0..parts.len() {
-      if parts.at(i).contains("*") && (!parts.at(i).starts_with("*") || parts.at(i).len() < 2 || i != parts.len() - 1) { return Err("invalid page path") }
-    }
+    if !valid_pattern(path) { return Err("invalid page path") }
     for i in 0..self.entries.len() {
       if self.entries.at(i).path.eq(path) { return Err("duplicate page path: {path}") }
     }
@@ -315,13 +350,32 @@ impl < S > Pages<S> {
   }
 }
 
+fn valid_pattern(path: view String) -> Bool {
+  if !path.starts_with("/") || path.starts_with("//") || path.contains("?") || path.contains("#") || path.contains("\\") { return false }
+  // a `*` segment takes the rest, so it can only be the last one
+  let parts = path.split("/")
+  for i in 0..parts.len() {
+    if parts.at(i).contains("*") && (!parts.at(i).starts_with("*") || parts.at(i).len() < 2 || i != parts.len() - 1) { return false }
+  }
+  return true
+}
+
+struct Endpoint { method: String, pattern: String, handler: shared fn(view server.Request, view Params) -> server.Response }
+
+// a job under way; `owner` is the worker running a step of it, -1 while it waits
+struct Job { sid: String, page: String, name: String, step: Int, owner: Int }
+
+const MAX_JOBS: Int = 256
+const MAX_STORED: Int = 16
+const MAX_STORED_BYTES: Int = 2048
+
 enum Start<S> {
   Made(shared fn() -> S),
   Copied(S),
 }
 
-// `version` counts the committed events
-struct Session<S> { state: S, touched: Int, version: Int }
+// `version` counts the committed events, `reported` those of jobs; `stored` is true once `localStorage` was taken in
+struct Session<S> { state: S, touched: Int, version: Int, reported: Int, stored: Bool }
 
 // what was announced on a live page
 struct Feed { version: Int, lines: List<String> }
@@ -357,6 +411,12 @@ pub struct App<S> {
   sockets: Bool,
   /// held while a session is saved, ended or resumed, so that an ended one does not come back
   saving: Atomic<Bool>,
+  apis: List<Endpoint>,
+  guards: List<shared fn(view server.Request) -> Option<server.Response>>,
+  finishers: List<shared fn(view server.Request, mut server.Response)>,
+  jobs: Locked<List<Job>>,
+  task_workers: Int,
+  task_steps: Int,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
@@ -372,6 +432,9 @@ pub fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App
 fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<App<S>, String> {
   if secret.len() < 32 { return Err("the session key needs at least 32 bytes") }
   return Ok(App<S> {
+    apis: List<Endpoint>.new(), guards: List<shared fn(view server.Request) -> Option<server.Response>>.new(),
+    finishers: List<shared fn(view server.Request, mut server.Response)>.new(), jobs: Locked.new(List<Job>.new()),
+    task_workers: 2, task_steps: 10000,
     sockets: false, saving: Atomic<Bool>.new(false),
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     secure_cookies: false,
@@ -425,6 +488,36 @@ impl < S > App<S> {
 
   /// The way to publish to live pages from outside an event.
   fn hub(view self) -> Hub { return Hub { feeds: self.feeds.clone() } }
+
+  /// A route of your own: `api("GET", "/api/items/:id", handler)`, with the parameters of pages. The method is GET
+  /// (which answers HEAD too), POST, PUT, PATCH or DELETE. These routes have no session and no event token; a
+  /// request other than GET or HEAD that a browser sends from another site is refused with 403. Authorize the rest
+  /// yourself (`server.bearer_token`), and escape what you put in a page.
+  fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) -> Result<Bool, String> {
+    if !method.eq("GET") && !method.eq("POST") && !method.eq("PUT") && !method.eq("PATCH") && !method.eq("DELETE") { return Err("invalid method") }
+    if !valid_pattern(pattern) { return Err("invalid route path") }
+    for i in 0..self.routes.entries.len() {
+      if self.routes.entries.at(i).path.eq(pattern) { return Err("there is a page at {pattern}") }
+    }
+    for i in 0..self.apis.len() {
+      if self.apis.at(i).pattern.eq(pattern) && self.apis.at(i).method.eq(method) { return Err("duplicate route: {method} {pattern}") }
+    }
+    self.apis.push(Endpoint { method: method.clone(), pattern: pattern.clone(), handler: move handler })
+    return Ok(true)
+  }
+
+  /// Runs before every request, API routes and live connections included, in the order added. Some(answer) ends
+  /// there: no page, event or route runs.
+  fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>) { self.guards.push(move guard) }
+
+  /// Runs on every answer that is not a stream or a socket, those of `before` included.
+  fn after(mut self, finish: shared fn(view server.Request, mut server.Response)) { self.finishers.push(move finish) }
+
+  /// How many jobs (`State.task`) take a step at once under `serve` (2; at most 64).
+  fn use_task_workers(mut self, count: Int) { self.task_workers = if count < 1 { 1 } else if count > 64 { 64 } else { count } }
+
+  /// The most steps one job may take (10000).
+  fn limit_task_steps(mut self, count: Int) { self.task_steps = if count < 0 { 0 } else { count } }
 }
 
 fn hex_colour(value: view String) -> Bool {
@@ -522,7 +615,7 @@ fn disposable<S>(states: view Map<String, Session<S>>) -> Int {
   return chosen
 }
 
-fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Bool {
+fn register<S: Clone>(app: view App<S>, id: view String, initial: view S, stored: Bool) -> Bool {
   let now = now_ms()
   return app.states.with(|states| {
     if states.contains(id) { return false }
@@ -538,7 +631,7 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S) -> Boo
       let gone = states.keys.at(disposable(states)).clone()
       let _ = states.remove(gone)
     }
-    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0 })
+    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0, reported: 0, stored: stored })
     return true
   })
 }
@@ -554,7 +647,7 @@ fn found<S: Clone + State>(app: view App<S>, id: view String) -> Result<Option<H
   take_turn(app)
   defer app.saving.store(false)
   // another request may have brought it back first: that one is kept
-  if state.resume_session(id)? { let _ = register(app, id, state) }
+  if state.resume_session(id)? { let _ = register(app, id, state, true) }
   return Ok(snapshot(app, id))
 }
 
@@ -652,7 +745,7 @@ fn payload(req: view server.Request) -> Result<Payload, String> {
   if info.event.action.is_empty() || info.event.action.len() > 64 { return Err("invalid event action") }
   if info.event.fields.len() > MAX_FIELDS || info.event.value.len() > MAX_VALUE { return Err("event too large") }
   let kind = info.event.kind.clone()
-  if !kind.eq("click") && !kind.eq("change") && !kind.eq("submit") { return Err("unknown event kind") }
+  if !kind.eq("click") && !kind.eq("change") && !kind.eq("submit") && !kind.eq("restore") { return Err("unknown event kind") }
   return Ok(move info)
 }
 
@@ -707,8 +800,10 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
             if states.contains(next) { return Updated<S>.Unavailable }
             said = candidate.announce(page, event)
             let version = states.vals.at(at).version + 1
+            let reported = states.vals.at(at).reported
+            let stored = states.vals.at(at).stored
             let _ = states.remove(id)
-            states.insert(next.clone(), Session<S> { state: candidate.clone(), touched: now, version: version })
+            states.insert(next.clone(), Session<S> { state: candidate.clone(), touched: now, version: version, reported: reported, stored: stored })
             return Updated<S>.Value(move candidate, move said, true, Some(move next))
           }
           said = candidate.announce(page, event)
@@ -773,7 +868,8 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   })
 }
 
-fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String) -> String {
+// `nonce` "" leaves the script out (a static copy); `stored` names the `localStorage` entries, space separated
+fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String, stored: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
@@ -782,7 +878,12 @@ fn document(title: view String, summary: view String, nonce: view String, token:
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
-  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}>{fragment}</main><script nonce=\"{nonce}\">")
+  let kept = if stored.is_empty() { String.new() } else { " data-rx-store=\"{stored}\"" }
+  if nonce.is_empty() {
+    page.push_str("<body><main id=\"rx-root\">{fragment}</main></body></html>")
+    return move page
+  }
+  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}{kept}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
   page.push_str("</script></body></html>")
   return move page
@@ -825,12 +926,122 @@ fn is_live<S>(page: view Page<S>) -> Bool {
   }
 }
 
-fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
+// a name `cookie_vars` and `local_vars` may use
+fn stored_name(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 64 { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95) { return false }
+  }
+  return true
+}
+
+fn encoded(value: view String) -> String {
+  let digits = String.from("0123456789ABCDEF")
+  var out = String.new()
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95 || b == 126 {
+      out.push_byte(b)
+    } else {
+      out.push_byte(37)
+      out.push_byte(digits.byte(b / 16))
+      out.push_byte(digits.byte(b % 16))
+    }
+  }
+  return move out
+}
+
+// the declared variables that may be written, their values encoded
+fn writable(vars: view List<(String, String)>) -> List<(String, String)> {
+  var out = List<(String, String)>.new()
+  for i in 0..vars.len() {
+    if out.len() >= MAX_STORED { print("yarrow: more than {MAX_STORED} stored variables; the rest are ignored")
+      break }
+    let name = vars.at(i).0.clone()
+    if !stored_name(name) { print("yarrow: not a name for a stored variable: {name}")
+      continue }
+    let value = encoded(vars.at(i).1)
+    if value.len() > MAX_STORED_BYTES { print("yarrow: the stored variable {name} is too long")
+      continue }
+    out.push((move name, move value))
+  }
+  return move out
+}
+
+fn jar_name(secure: Bool, name: view String) -> String {
+  if secure { return "__Host-yarrow_v_{name}" }
+  return "yarrow_v_{name}"
+}
+
+// the cookies of `cookie_vars` the browser sent back
+fn jar<S: State>(app: view App<S>, state: view S, req: view server.Request) -> Params {
+  let vars = writable(state.cookie_vars())
+  var out = Params { names: List<String>.new(), values: List<String>.new() }
+  for i in 0..vars.len() {
+    let name = vars.at(i).0.clone()
+    match server.cookie(req, jar_name(app.secure_cookies, name)) {
+      Some(raw) => {
+        if raw.len() > MAX_STORED_BYTES { continue }
+        match server.url_decode(raw, false) {
+          Some(value) => {
+            out.names.push(move name)
+            out.values.push(move value)
+          }
+          None => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return move out
+}
+
+// writes `cookie_vars`; `sent` are those the browser has, or all of them when unknown (None)
+fn set_vars<S: State>(app: view App<S>, answer: mut server.Response, state: view S, sent: view Option<Params>) {
+  let vars = writable(state.cookie_vars())
+  let secure = if app.secure_cookies { "; Secure" } else { "" }
+  for i in 0..vars.len() {
+    let name = vars.at(i).0.clone()
+    let value = vars.at(i).1.clone()
+    if value.is_empty() {
+      match sent {
+        Some(had) => { if !had.names.contains(name) { continue } }
+        None => {}
+      }
+    }
+    let age = if value.is_empty() { 0 } else { 31536000 }
+    server.add_header(answer, "Set-Cookie", "{jar_name(app.secure_cookies, name)}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}")
+  }
+}
+
+fn local_names<S: State>(state: view S) -> String {
+  let vars = writable(state.local_vars())
+  var out = String.new()
+  for i in 0..vars.len() {
+    if i > 0 { out.push_str(" ") }
+    out.push_str(vars.at(i).0)
+  }
+  return move out
+}
+
+// what the page script writes to `localStorage`
+fn set_local<S: State>(answer: mut server.Response, state: view S) {
+  let vars = writable(state.local_vars())
+  var out = String.new()
+  for i in 0..vars.len() {
+    if i > 0 { out.push_str("&") }
+    out.push_str("{vars.at(i).0}={vars.at(i).1}")
+  }
+  if !out.is_empty() { server.add_header(answer, "X-Yarrow-Store", out) }
+}
+
+fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
   let nonce = match fresh() {
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles)
+  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) })
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { set_cookie(app, answer, id) }
@@ -838,7 +1049,7 @@ fn show<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: 
 }
 
 // the page, or the way to another one when it is guarded
-fn visit<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
+fn visit<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
   match denied(page, state) {
     Some(to) => {
       if !local(to) { return server.text(500, "invalid redirect") }
@@ -878,7 +1089,11 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
       match known {
         Some(held) => {
           match opened(app, id, held.state.clone(), held.version, req.path) {
-            Ok(state) => { return visit(app, page, id, state, false, req.path) }
+            Ok(state) => {
+              var answer = visit(app, page, id, state, false, req.path)
+              set_vars(app, answer, state, Some(jar(app, state, req)))
+              return move answer
+            }
             Err(problem) => { return server.text(422, problem) }
           }
         }
@@ -891,13 +1106,25 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let initial = match app.start {
+  var initial = match app.start {
     Made(init) => { init() }
     Copied(seed) => { seed.clone() }
   }
-  if !register(app, id, initial) { return server.text(503, "session service unavailable") }
+  let had = jar(app, initial, req)
+  if had.names.len() > 0 {
+    var restored = initial.clone()
+    match restored.restore_cookies(had) {
+      Ok(kept) => { if kept { initial = move restored } }
+      Err(problem) => { return server.text(422, problem) }
+    }
+  }
+  if !register(app, id, initial, false) { return server.text(503, "session service unavailable") }
   match opened(app, id, move initial, 0, req.path) {
-    Ok(state) => { return visit(app, page, id, state, true, req.path) }
+    Ok(state) => {
+      var answer = visit(app, page, id, state, true, req.path)
+      set_vars(app, answer, state, Some(move had))
+      return move answer
+    }
     Err(problem) => { return server.text(422, problem) }
   }
 }
@@ -927,6 +1154,7 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Some(to) => { return leave(to) }
     None => {}
   }
+  if data.event.kind.eq("restore") { return restore(app, page, id, req.path, data.event) }
   var copy = held.state.clone()
   var prepared: Option<S> = None
   match copy.prepare(req.path, data.event) {
@@ -942,6 +1170,13 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
       if committed {
         state.committed(req.path, data.event)
         persist(app, state, id, next_session)
+        match state.task(req.path, data.event) {
+          Some(job) => {
+            let owner = match next_session { Some(renewed) => { renewed.clone() } None => { id.clone() } }
+            enqueue(app, owner, req.path, job)
+          }
+          None => {}
+        }
       }
       match said {
         Some(line) => {
@@ -955,6 +1190,54 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   }
 }
 
+// takes in what the page found in `localStorage`, once per session: afterwards the state is the truth
+fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, path: view String, event: view Event) -> server.Response {
+  var found_value: Option<S> = None
+  var problem = String.new()
+  var committed = false
+  app.states.with(|states| {
+    let at = states.find(id)
+    if at >= 0 {
+      if !states.vals.at(at).stored {
+        let declared = writable(states.vals.at(at).state.local_vars())
+        var stored = Params { names: List<String>.new(), values: List<String>.new() }
+        for i in 0..declared.len() {
+          let name = declared.at(i).0.clone()
+          match event.field(name) {
+            Some(value) => {
+              if value.len() > MAX_STORED_BYTES { continue }
+              stored.names.push(move name)
+              stored.values.push(move value)
+            }
+            None => {}
+          }
+        }
+        var copy = states.vals.at(at).state.clone()
+        match copy.restore_local(path, stored) {
+          Ok(kept) => {
+            states.vals[at].stored = true
+            if kept {
+              states.vals[at].state = move copy
+              states.vals[at].version = states.vals.at(at).version + 1
+              committed = true
+            }
+          }
+          Err(message) => { problem = move message }
+        }
+      }
+      found_value = Some(states.vals.at(at).state.clone())
+    }
+  })
+  if !problem.is_empty() { return server.text(422, problem) }
+  match found_value {
+    Some(state) => {
+      if committed { persist(app, state, id, None) }
+      return answer_event(app, page, state, false, None, path, event)
+    }
+    None => { return server.text(401, "session expired") }
+  }
+}
+
 // what the browser gets after an accepted event: the page again or the way to another, and a new session when asked
 fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, committed: Bool, next_session: view Option<String>, path: view String, event: view Event) -> server.Response {
   var to: Option<String> = None
@@ -964,6 +1247,8 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
     Some(next) => { leave(next) }
     None => { server.response(200, "text/html; charset=utf-8", fragment(app, page, state, path)) }
   }
+  set_vars(app, answer, state, None)
+  set_local(answer, state)
   match next_session {
     Some(session) => {
       server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
@@ -974,16 +1259,174 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
   return move answer
 }
 
+fn reported<S>(app: view App<S>, id: view String) -> Int {
+  return app.states.with(|states| {
+    let at = states.find(id)
+    if at < 0 { return 0 }
+    return states.vals.at(at).reported
+  })
+}
+
+fn enqueue<S>(app: view App<S>, sid: view String, page: view String, name: view String) {
+  if name.is_empty() || name.len() > 64 { print("yarrow: invalid job name")
+    return }
+  app.jobs.with(|jobs| {
+    for i in 0..jobs.len() {
+      if jobs.at(i).sid.eq(sid) && jobs.at(i).name.eq(name) { return }
+    }
+    if jobs.len() >= MAX_JOBS { print("yarrow: too many jobs; {name} was not started")
+      return }
+    jobs.push(Job { sid: sid.clone(), page: page.clone(), name: name.clone(), step: 0, owner: -1 })
+  })
+}
+
+// the job waiting longest, now run by `owner`
+fn take_job<S>(app: view App<S>, owner: Int) -> Option<Job> {
+  return app.jobs.with(|jobs| {
+    for i in 0..jobs.len() {
+      if jobs.at(i).owner < 0 {
+        jobs[i].owner = owner
+        let job = jobs.at(i)
+        return Some(Job { sid: job.sid.clone(), page: job.page.clone(), name: job.name.clone(), step: job.step, owner: owner })
+      }
+    }
+    return Option<Job>.None
+  })
+}
+
+// ends the step `owner` ran: the job goes to the back of the line when there is more to do, else it is done
+fn put_back<S>(app: view App<S>, owner: Int, more: Bool) {
+  app.jobs.with(|jobs| {
+    for i in 0..jobs.len() {
+      if jobs.at(i).owner == owner {
+        let job = jobs.remove(i)
+        if more { jobs.push(Job { sid: job.sid.clone(), page: job.page.clone(), name: job.name.clone(), step: job.step + 1, owner: -1 }) }
+        break
+      }
+    }
+  })
+}
+
+// one step: `work` outside the locks, `progress` under that of the sessions. True when the job goes on.
+fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
+  let now = now_ms()
+  // a look that does not count as a visit: a job does not keep its session alive
+  var held: Option<S> = None
+  app.states.with(|states| {
+    let at = states.find(job.sid)
+    if at >= 0 && now - states.vals.at(at).touched <= app.idle_ms { held = Some(states.vals.at(at).state.clone()) }
+  })
+  let state = match move held {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  // a visitor the page no longer admits gets no more work
+  let index = app.routes.find(job.page)
+  if index < 0 || denied(app.routes.entries.at(index), state).is_some() { return false }
+  if job.step >= app.task_steps { print("yarrow: the job {job.name} took too many steps")
+    return false }
+  var event = match state.work(job.page, job.name, job.step) {
+    Some(value) => { move value }
+    None => { return false }
+  }
+  event.kind = String.from("task")
+  var made: Option<S> = None
+  var going = false
+  app.states.with(|states| {
+    let at = states.find(job.sid)
+    if at >= 0 {
+      var copy = states.vals.at(at).state.clone()
+      match copy.progress(job.page, event) {
+        Ok(kept) => {
+          going = true
+          if kept {
+            made = Some(copy.clone())
+            states.vals[at].state = move copy
+            states.vals[at].version = states.vals.at(at).version + 1
+            states.vals[at].reported = states.vals.at(at).reported + 1
+          }
+        }
+        Err(problem) => { print("yarrow: the job {job.name} stopped: {problem}") }
+      }
+    }
+  })
+  match made {
+    Some(changed) => {
+      changed.committed(job.page, event)
+      persist(app, changed, job.sid, None)
+      match changed.announce(job.page, event) {
+        Some(line) => {
+          let hub = app.hub()
+          hub.publish(job.page, line)
+        }
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return going
+}
+
+/// Runs every waiting job to its end on this thread, for tests and programs that do not `serve`; gives the number
+/// of steps run.
+pub fn run_tasks<S: Clone + State>(app: view App<S>) -> Int {
+  var steps = 0
+  while true {
+    match take_job(app, 0) {
+      Some(job) => {
+        let more = run_step(app, job)
+        put_back(app, 0, more)
+        steps = steps + 1
+      }
+      None => { break }
+    }
+  }
+  return steps
+}
+
+fn task_loop<S: Clone + State>(site: Shared<App<S>>, halt: Shared<Atomic<Bool>>, owner: Int) -> Int {
+  while !halt.get().load() {
+    match take_job(site.get(), owner) {
+      Some(job) => {
+        let more = run_step(site.get(), job)
+        put_back(site.get(), owner, more)
+      }
+      None => { time.sleep(time.millis(20)) }
+    }
+  }
+  return 0
+}
+
+// keeps one worker of jobs alive: a `work` that panics takes its thread and its job with it
+fn task_worker<S: Clone + State>(site: Shared<App<S>>, halt: Shared<Atomic<Bool>>, owner: Int) -> Int {
+  var running = true
+  while running {
+    scope {
+      let mine = site.clone()
+      let stop = halt.clone()
+      let hand = spawn move || task_loop(move mine, move stop, owner)
+      match hand.join() {
+        Ok(_) => { running = false }
+        Err(_) => { put_back(site.get(), owner, false) }
+      }
+    }
+  }
+  return 0
+}
+
 // sends the page again each time something is announced on it, until the client leaves or the stream is old enough
 fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, path: view String, out: mut server.Stream) {
   if !out.start(200, "text/event-stream") { return }
   let started = now_ms()
   var pinged = started
   var seen = -1
+  var told = -1
   while out.open() {
     let version = feed_version(app, path)
-    if version != seen {
+    let results = reported(app, id)
+    if version != seen || results != told {
       seen = version
+      told = results
       match snapshot(app, id) {
         Some(held) => {
           match denied(page, held.state) {
@@ -1011,10 +1454,13 @@ fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, 
   let started = now_ms()
   var pinged = started
   var seen = -1
+  var told = -1
   while socket.open() {
     let version = feed_version(app, path)
-    if version != seen {
+    let results = reported(app, id)
+    if version != seen || results != told {
       seen = version
+      told = results
       match snapshot(app, id) {
         Some(held) => {
           match denied(page, held.state) {
@@ -1053,7 +1499,7 @@ fn asks_socket(req: view server.Request) -> Bool {
 }
 
 // the page of `Pages.missing`, for a GET; plain text for anything else
-fn lost_page<S: Clone>(app: view App<S>, req: view server.Request) -> server.Response {
+fn lost_page<S: Clone + State>(app: view App<S>, req: view server.Request) -> server.Response {
   if !req.method.eq("GET") && !req.method.eq("HEAD") { return server.text(404, "no such page") }
   match app.routes.lost {
     None => { return server.text(404, "no such page") }
@@ -1074,10 +1520,6 @@ fn lost_page<S: Clone>(app: view App<S>, req: view server.Request) -> server.Res
       // no session cookie and an event token that matches nothing: the page is for reading
       var answer = show(app, page, "", state, false, req.path)
       answer.status = 404
-      server.add_header(answer, "Cache-Control", "no-store")
-      server.add_header(answer, "X-Content-Type-Options", "nosniff")
-      server.add_header(answer, "Referrer-Policy", "no-referrer")
-      server.add_header(answer, "Cross-Origin-Opener-Policy", "same-origin")
       return move answer
     }
   }
@@ -1094,6 +1536,7 @@ impl < S: Clone + State > server.Handler for App<S> {
       if req.headers.at(i).0.to_lower().eq("origin") { origins = origins + 1 }
     }
     if origins > 1 { return false }
+    if blocked(self, req).is_some() { return false }
     match cookie(self, req) {
       Some(id) => {
         match found(self, id) {
@@ -1136,6 +1579,13 @@ impl < S: Clone + State > server.Handler for App<S> {
   }
 
   fn stream(view self, req: view server.Request, out: mut server.Stream) {
+    match blocked(self, req) {
+      Some(refused) => {
+        if out.start(refused.status, "text/plain") { let sent = out.send(refused.body) }
+        return
+      }
+      None => {}
+    }
     let page = self.routes.entries.at(self.routes.find(req.path))
     let id = match cookie(self, req) {
       Some(value) => { move value }
@@ -1157,23 +1607,85 @@ impl < S: Clone + State > server.Handler for App<S> {
   fn handle(view self, req: view server.Request) -> server.Response {
     // a handshake `upgrades` refused must not be answered with a page and a new session
     if asks_socket(req) { return server.text(403, "no socket here") }
-    let index = self.routes.find(req.path)
-    if index < 0 { return lost_page(self, req) }
-    let page = self.routes.entries.at(index)
-    var answer = if req.method.eq("GET") || req.method.eq("HEAD") {
-      page_get(self, page, req)
-    } else if req.method.eq("POST") {
-      page_post(self, page, req)
-    } else {
-      server.empty(405)
+    var answer = match blocked(self, req) {
+      Some(refused) => { move refused }
+      None => { route(self, req) }
     }
-    if answer.status == 405 { server.add_header(answer, "Allow", "GET, HEAD, POST") }
-    server.add_header(answer, "Cache-Control", "no-store")
-    server.add_header(answer, "X-Content-Type-Options", "nosniff")
-    server.add_header(answer, "Referrer-Policy", "no-referrer")
-    server.add_header(answer, "Cross-Origin-Opener-Policy", "same-origin")
+    for i in 0..self.finishers.len() {
+      let finish = self.finishers.at(i)
+      finish(req, answer)
+    }
+    guard_headers(answer)
     return move answer
   }
+}
+
+fn blocked<S>(app: view App<S>, req: view server.Request) -> Option<server.Response> {
+  for i in 0..app.guards.len() {
+    let guard = app.guards.at(i)
+    let answer = guard(req)
+    if answer.is_some() { return move answer }
+  }
+  return None
+}
+
+// the headers every answer carries, unless it set its own
+fn guard_headers(answer: mut server.Response) {
+  var names = List<String>.new()
+  for i in 0..answer.headers.len() { names.push(answer.headers.at(i).0.to_lower()) }
+  if !names.contains("cache-control") { server.add_header(answer, "Cache-Control", "no-store") }
+  if !names.contains("x-content-type-options") { server.add_header(answer, "X-Content-Type-Options", "nosniff") }
+  if !names.contains("referrer-policy") { server.add_header(answer, "Referrer-Policy", "no-referrer") }
+  if !names.contains("cross-origin-opener-policy") { server.add_header(answer, "Cross-Origin-Opener-Policy", "same-origin") }
+}
+
+fn route<S: Clone + State>(app: view App<S>, req: view server.Request) -> server.Response {
+  match endpoint(app, req) {
+    Some(answer) => { return move answer }
+    None => {}
+  }
+  let index = app.routes.find(req.path)
+  if index < 0 { return lost_page(app, req) }
+  let page = app.routes.entries.at(index)
+  var answer = if req.method.eq("GET") || req.method.eq("HEAD") {
+    page_get(app, page, req)
+  } else if req.method.eq("POST") {
+    page_post(app, page, req)
+  } else {
+    server.empty(405)
+  }
+  if answer.status == 405 { server.add_header(answer, "Allow", "GET, HEAD, POST") }
+  return move answer
+}
+
+// The answer of the API route for this request; None when no route has its path. Exact paths win, then those with
+// parameters, then those that take the rest.
+fn endpoint<S>(app: view App<S>, req: view server.Request) -> Option<server.Response> {
+  let wanted = if req.method.eq("HEAD") { String.from("GET") } else { req.method.clone() }
+  var allowed = List<String>.new()
+  for rank in 0..3 {
+    for i in 0..app.apis.len() {
+      let entry = app.apis.at(i)
+      let kind = if entry.pattern.contains("*") { 2 } else if entry.pattern.contains(":") { 1 } else { 0 }
+      if kind != rank { continue }
+      let found = match params(entry.pattern, req.path) {
+        Some(value) => { move value }
+        None => { continue }
+      }
+      if !entry.method.eq(wanted) {
+        if !allowed.contains(entry.method) { allowed.push(entry.method.clone()) }
+        continue
+      }
+      // a browser says where an unsafe request comes from; other clients send no Origin
+      if !wanted.eq("GET") && !server.same_origin(req) { return Some(server.text(403, "cross-origin request refused")) }
+      let handler = app.apis.at(i).handler.clone()
+      return Some(handler(req, found))
+    }
+  }
+  if allowed.is_empty() { return None }
+  var answer = server.empty(405)
+  server.add_header(answer, "Allow", allowed.join(", "))
+  return Some(move answer)
 }
 
 pub fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int {
@@ -1195,7 +1707,99 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
   var limits = server.config()
   limits.workers = site.max_streams + 8
   limits.max_body = site.largest
-  let _ = server.serve(listener, Shared.new(move site), limits, stop)
+  let count = site.task_workers
+  let shared = Shared.new(move site)
+  let halt = Shared.new(Atomic<Bool>.new(false))
+  scope {
+    var hands = List<JoinHandle<Int>>.new()
+    for i in 0..count {
+      let mine = shared.clone()
+      let done = halt.clone()
+      let owner = i
+      hands.push(spawn move || task_worker(move mine, move done, owner))
+    }
+    let _ = server.serve(listener, shared.clone(), limits, stop)
+    halt.get().store(true)
+    while !hands.is_empty() {
+      let hand = hands.remove(0)
+      let _ = hand.join()
+    }
+  }
+}
+
+/// Writes a static copy of the pages that need no server: those with a plain path, no guard and no live updates, each
+/// as `directory`/path/index.html, and the page of `Pages.missing` as 404.html. Each is shown as a new visitor
+/// sees it (`load` included), without script, so its buttons and forms do nothing. Gives the files written.
+pub fn export<S: Clone + State>(app: view App<S>, directory: view String) -> Result<List<String>, String> {
+  var written = List<String>.new()
+  for i in 0..app.routes.entries.len() {
+    let page = app.routes.entries.at(i)
+    if page.path.contains(":") || page.path.contains("*") || is_live(page) { continue }
+    var folder = directory.clone()
+    var safe = true
+    let parts = page.path.split("/")
+    for k in 0..parts.len() {
+      let part = String.from(parts.at(k))
+      if part.is_empty() { continue }
+      if part.eq(".") || part.eq("..") { safe = false }
+      folder = "{folder}/{part}"
+    }
+    if !safe { return Err("cannot write the page {page.path}") }
+    match page.guard {
+      Open => {}
+      Checked(_) => { continue }
+    }
+    written.push(write_page(app, page, page.path, folder, "{folder}/index.html")?)
+  }
+  match app.routes.lost {
+    Some(page) => { written.push(write_page(app, page, "/404", directory, "{directory}/404.html")?) }
+    None => {}
+  }
+  return Ok(move written)
+}
+
+fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view String, folder: view String, file: view String) -> Result<String, String> {
+  var state = match app.start {
+    Made(init) => { init() }
+    Copied(seed) => { seed.clone() }
+  }
+  var loaded = state.clone()
+  if loaded.load(path)? { state = move loaded }
+  // without the script there is nothing to run, and a form must not put what was typed in an address
+  let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'{app.images}\">"
+  let shown = document(page.title, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "")
+  let html = shown.replace("<meta charset=\"utf-8\">", policy)
+  match fs.create_dir_all(folder) {
+    Ok(_) => {}
+    Err(problem) => { return Err("cannot make {folder}: {problem.message}") }
+  }
+  match fs.write(file, html) {
+    Ok(_) => { return Ok(file.clone()) }
+    Err(problem) => { return Err("cannot write {file}: {problem.message}") }
+  }
+}
+
+/// The command line of a site: `serve PORT` or `export DIRECTORY`. Give it what follows the program's name; the
+/// result is the exit code (2 for a wrong command).
+pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
+  if args.len() == 2 && args.at(0).eq("serve") {
+    var port = 0
+    if args.at(1).parse_int(port) && port > 0 && port <= 65535 {
+      print("listening on http://127.0.0.1:{port}")
+      return serve(move site, port)
+    }
+  }
+  if args.len() == 2 && args.at(0).eq("export") {
+    match export(site, args.at(1)) {
+      Ok(files) => {
+        for i in 0..files.len() { print(files.at(i)) }
+        return 0
+      }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
+  print("usage: serve PORT | export DIRECTORY")
+  return 2
 }
 
 // Exercise the interleaving between the page guard, a page load and the event commit.
@@ -1216,7 +1820,7 @@ impl State for LoadTestState {
 test "a page load invalidates events checked against older session state" {
   let seed = LoadTestState { writable: true }
   let app = app_from(pages<LoadTestState>(), seed.clone(), "test secret of at least thirty-two bytes").unwrap()
-  assert(register(app, "local-test-session", seed))
+  assert(register(app, "local-test-session", seed, false))
   let before = snapshot(app, "local-test-session").unwrap()
   assert(before.state.writable)
   let loaded = opened(app, "local-test-session", before.state.clone(), before.version, "/").unwrap()

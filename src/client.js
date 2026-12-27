@@ -123,8 +123,22 @@
     return null;
   }
 
+  // The `localStorage` entries of `names` (the page's `data-rx-store`) that are there, as [name, value].
+  function storedFields(names, storage) {
+    return names.split(' ').filter(name => name !== '')
+      .map(name => [name, storage.getItem('rx:' + name)]).filter(pair => pair[1] !== null);
+  }
+
+  // Writes what the server sent back (`X-Yarrow-Store`); an empty value removes the entry.
+  function keepStore(header, storage) {
+    for (const [name, value] of new URLSearchParams(header)) {
+      if (value === '') storage.removeItem('rx:' + name);
+      else storage.setItem('rx:' + name, value);
+    }
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { morph, localTarget, keyTarget, trapTab };
+    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore };
     return;
   }
 
@@ -230,7 +244,10 @@
         root.toggleAttribute('data-rx-live', next.hasAttribute('data-rx-live'));
         root.toggleAttribute('data-rx-socket', next.hasAttribute('data-rx-socket'));
         root.replaceChildren(...next.childNodes);
+        if (next.hasAttribute('data-rx-store')) root.setAttribute('data-rx-store', next.getAttribute('data-rx-store'));
+        else root.removeAttribute('data-rx-store');
         listen();
+        recall();
         if (push) window.scrollTo(0, 0);
       } catch (_) {
         location.assign(href);
@@ -238,15 +255,27 @@
     });
   }
 
+  // Hands the server what this browser kept for the page; the server takes it in once per session.
+  function recall() {
+    let kept = [];
+    try {
+      kept = storedFields(root.getAttribute('data-rx-store') || '', window.localStorage);
+    } catch (_) {
+      return;
+    }
+    if (kept.length) send('restore', 'restore', '', null, kept);
+  }
+
   listen();
   window.addEventListener('popstate', () => {
     if (location.pathname !== shown) visit(location.pathname + location.search, false);
   });
 
-  function send(kind, action, value, form) {
+  function send(kind, action, value, form, extra) {
     // a form with a file chooser goes as multipart, any other one urlencoded
     const files = form && form.querySelector('input[type=file]');
     const fields = files ? new FormData(form) : form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
+    for (const [name, content] of extra || []) fields.set(name, content);
     fields.set('__rx_kind', kind);
     fields.set('__rx_action', action);
     fields.set('__rx_value', value);
@@ -264,6 +293,11 @@
         if (!response.ok) {
           status.textContent = response.status === 401 ? 'Session expired. Reload this page.' : await response.text();
           return;
+        }
+        const store = response.headers.get('X-Yarrow-Store');
+        if (store) {
+          // a browser that refuses to keep it still shows the answer
+          try { keepStore(store, window.localStorage); } catch (_) {}
         }
         const next = response.headers.get('X-Yarrow-Location');
         if (next) visit(next, true);
@@ -344,4 +378,5 @@
     forget();
     send('submit', form.dataset.rxSubmit, '', form);
   });
+  recall();
 })();

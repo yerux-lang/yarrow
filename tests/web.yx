@@ -1,0 +1,342 @@
+// Jobs that report while they work, routes of your own, middleware, what the browser keeps, and the static copy.
+import yarrow
+import testing
+import ui
+import std.env
+import std.fs
+import std.http.server
+import std.net
+import std.text
+import std.time
+import std.websocket
+
+struct Work { done: Int, endless: Bool, theme: String, draft: String, restores: Int }
+derive Clone for Work
+
+fn start() -> Work { return Work { done: 0, endless: false, theme: String.new(), draft: String.new(), restores: 0 } }
+
+fn home(state: view Work) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Done {state.done}; theme [{state.theme}]; draft [{state.draft}]; restores {state.restores}"))
+  screen.append(ui.button("Start", "start", ""))
+  return move screen
+}
+
+fn watched(state: view Work, lines: view List<String>) -> ui.Node { return home(state) }
+
+fn lost(state: view Work) -> ui.Node { return ui.paragraph("Not here") }
+
+impl yarrow.State for Work {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("start") { self.endless = false }
+    else if event.action.eq("forever") { self.endless = true }
+    else if event.action.eq("sign-out") { self.done = 0 }
+    else if event.action.eq("theme") { self.theme = event.value.clone() }
+    else if event.action.eq("draft") { self.draft = event.value.clone() }
+    else { return Err("unknown action") }
+    return Ok(true)
+  }
+
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool { return event.action.eq("sign-out") }
+
+  fn task(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+    if event.action.eq("start") || event.action.eq("forever") { return Some(String.from("count")) }
+    return None
+  }
+
+  fn work(view self, page: view String, job: view String, step: Int) -> Option<yarrow.Event> {
+    if !self.endless && step >= 3 { return None }
+    return Some(yarrow.report("counted", "{step}"))
+  }
+
+  fn progress(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if !event.kind.eq("task") || !event.action.eq("counted") { return Err("not a result") }
+    self.done = self.done + 1
+    return Ok(true)
+  }
+
+  fn cookie_vars(view self) -> List<(String, String)> {
+    var out = List<(String, String)>.new()
+    out.push((String.from("theme"), self.theme.clone()))
+    return move out
+  }
+
+  fn restore_cookies(mut self, jar: view yarrow.Params) -> Result<Bool, String> {
+    self.theme = jar.get("theme")
+    return Ok(true)
+  }
+
+  fn local_vars(view self) -> List<(String, String)> {
+    var out = List<(String, String)>.new()
+    out.push((String.from("draft"), self.draft.clone()))
+    return move out
+  }
+
+  fn restore_local(mut self, page: view String, stored: view yarrow.Params) -> Result<Bool, String> {
+    self.draft = stored.get("draft")
+    self.restores = self.restores + 1
+    return Ok(true)
+  }
+}
+
+const SECRET: String = "a secret of at least thirty-two bytes"
+
+fn application() -> yarrow.App<Work> {
+  var routes = yarrow.pages<Work>()
+  let _ = routes.add("/", "Work", home).unwrap()
+  let _ = routes.live("/watch", "Watch", watched).unwrap()
+  routes.missing("Lost", lost)
+  return yarrow.app(move routes, start, SECRET).unwrap()
+}
+
+fn raw(site: view server.TestClient<yarrow.App<Work>>, line: view String, headers: view String) -> server.Response {
+  return site.request("{line} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n").unwrap()
+}
+
+test "a job reports step by step and no browser can report for it" {
+  let site = server.test_client(application())
+  var visitor = testing.browser()
+  let _ = testing.open(site, visitor, "/")
+  assert(testing.send(site, visitor, "/", "click", "start", "").body.contains("Done 0;"))
+  // asked again while it runs: not started twice
+  assert(testing.send(site, visitor, "/", "click", "start", "").status == 200)
+  assert(testing.run_tasks(site) == 4)
+  assert(testing.open(site, visitor, "/").body.contains("Done 3;"))
+  assert(testing.run_tasks(site) == 0)
+  assert(testing.send(site, visitor, "/", "click", "counted", "").status == 422)
+  assert(testing.send(site, visitor, "/", "task", "counted", "").status == 400)
+  assert(testing.open(site, visitor, "/").body.contains("Done 3;"))
+}
+
+test "a job is bounded and ends with the session that started it" {
+  var app = application()
+  app.limit_task_steps(5)
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let _ = testing.open(site, visitor, "/")
+  assert(testing.send(site, visitor, "/", "click", "forever", "").status == 200)
+  assert(testing.run_tasks(site) == 6)
+  assert(testing.open(site, visitor, "/").body.contains("Done 5;"))
+  // signing out gives a new session: the job of the old one does nothing more
+  assert(testing.send(site, visitor, "/", "click", "start", "").status == 200)
+  let reply = testing.send(site, visitor, "/", "click", "sign-out", "")
+  let _ = testing.follow(visitor, reply)
+  assert(testing.run_tasks(site) == 1)
+  assert(testing.open(site, visitor, "/").body.contains("Done 0;"))
+}
+
+test "serve runs jobs on its workers and pushes each result to the live page" {
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  var app = application()
+  app.use_websocket()
+  let stop = server.stop_handle()
+  scope {
+    let halt = stop.share()
+    let running = spawn move || {
+      yarrow.serve_on(listener, move app, halt)
+      return 0
+    }
+    var visitor = testing.browser()
+    let first = testing.fetch(port, visitor, "/watch")
+    let prefix = String.from("data-rx-token=\"")
+    let at = first.find(prefix)
+    let token = first.slice(at + prefix.len(), at + prefix.len() + 64)
+    var socket = testing.connect(port, visitor, "/watch", List<String>.new()).unwrap()
+    var said = String.new()
+    match socket.receive(3000) {
+      Text(data) => { said = move data }
+      _ => {}
+    }
+    let body = "__rx_token={token}&__rx_kind=click&__rx_action=start"
+    var post = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+    let _ = net.write(post, "POST /watch HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {visitor.cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+    var finished = false
+    let clock = time.stopwatch()
+    while !finished && time.as_secs(clock.elapsed()) < 10 {
+      match socket.receive(200) {
+        Text(data) => { finished = data.contains("Done 3;") }
+        Closed(_) => { break }
+        _ => {}
+      }
+    }
+    socket.close(1000, "")
+    // the server is stopped first: a failed assert must not leave the scope waiting for it
+    stop.request()
+    let _ = running.join()
+    assert(said.contains("Done 0;"))
+    assert(finished)
+  }
+}
+
+fn item(req: view server.Request, found: view yarrow.Params) -> server.Response {
+  return server.json(200, "{{\"item\": \"{found.get("id")}\"}}")
+}
+
+fn made(req: view server.Request, found: view yarrow.Params) -> server.Response {
+  return server.text(201, "made {req.body}")
+}
+
+test "routes of your own answer by method and path, without a session" {
+  var app = application()
+  let _ = app.api("GET", "/api/items/:id", item).unwrap()
+  let _ = app.api("POST", "/api/items", made).unwrap()
+  assert(app.api("POST", "/api/items", made).is_err())
+  assert(app.api("GET", "/", item).is_err())
+  assert(app.api("TRACE", "/api/x", item).is_err())
+  assert(app.api("GET", "api/x", item).is_err())
+  let site = server.test_client(move app)
+  let one = raw(site, "GET /api/items/7", "")
+  assert(one.status == 200)
+  assert(one.body.contains("\"item\": \"7\""))
+  assert(testing.header(one, "Set-Cookie").is_empty())
+  assert(testing.header(one, "X-Content-Type-Options").eq("nosniff"))
+  assert(testing.header(one, "Cache-Control").eq("no-store"))
+  assert(raw(site, "HEAD /api/items/7", "").status == 200)
+  let wrong = raw(site, "DELETE /api/items/7", "")
+  assert(wrong.status == 405)
+  assert(testing.header(wrong, "Allow").eq("GET"))
+  assert(raw(site, "POST /api/items", "Content-Length: 0\r\n").status == 201)
+  assert(raw(site, "POST /api/items", "Origin: http://localhost\r\nContent-Length: 0\r\n").status == 201)
+  assert(raw(site, "POST /api/items", "Origin: http://elsewhere.example\r\nContent-Length: 0\r\n").status == 403)
+  assert(raw(site, "GET /api/none", "").status == 404)
+}
+
+fn gate(req: view server.Request) -> Option<server.Response> {
+  if server.header(req, "x-blocked").is_some() { return Some(server.text(429, "not now")) }
+  return None
+}
+
+fn stamp(req: view server.Request, answer: mut server.Response) { server.add_header(answer, "X-Stamp", req.method) }
+
+test "middleware stops requests of every kind and finishes every answer" {
+  var app = application()
+  app.use_websocket()
+  app.before(gate)
+  app.after(stamp)
+  let _ = app.api("GET", "/api/items/:id", item).unwrap()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(site, visitor, "/")
+  assert(page.status == 200)
+  assert(testing.header(page, "X-Stamp").eq("GET"))
+  let _ = testing.open(site, visitor, "/watch")
+  let cookie = "Cookie: {visitor.cookie}\r\nX-Blocked: 1\r\n"
+  let refused = raw(site, "GET /", cookie)
+  assert(refused.status == 429)
+  assert(testing.header(refused, "X-Stamp").eq("GET"))
+  assert(testing.header(refused, "Cache-Control").eq("no-store"))
+  assert(raw(site, "GET /api/items/7", cookie).status == 429)
+  let body = "__rx_token={visitor.token}&__rx_kind=click&__rx_action=theme&__rx_value=x"
+  assert(site.request("POST / HTTP/1.1\r\nHost: localhost\r\n{cookie}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}").unwrap().status == 429)
+  assert(testing.open(site, visitor, "/").body.contains("theme []"))
+  let stream = raw(site, "GET /watch", "{cookie}Accept: text/event-stream\r\n")
+  assert(stream.status == 429)
+  assert(!stream.body.contains("Done"))
+  let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  assert(raw(site, "GET /watch", "Cookie: {visitor.cookie}\r\n{upgrade}").status == 101)
+  assert(raw(site, "GET /watch", "{cookie}{upgrade}").status == 403)
+}
+
+test "cookie variables are written, encoded and given back to a new session" {
+  let site = server.test_client(application())
+  var visitor = testing.browser()
+  let first = testing.open(site, visitor, "/")
+  assert(testing.kept(visitor, "theme").is_empty())
+  let set = testing.send(site, visitor, "/", "click", "theme", "__rx_value=dark%3B+%C3%A9")
+  let _ = testing.follow(visitor, set)
+  var line = String.new()
+  for i in 0..set.headers.len() {
+    if set.headers.at(i).1.starts_with("yarrow_v_theme=") { line = set.headers.at(i).1.clone() }
+  }
+  assert(line.eq("yarrow_v_theme=dark%3B%20%C3%A9; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"))
+  let _ = testing.open(site, visitor, "/")
+  assert(testing.kept(visitor, "theme").eq("dark%3B%20%C3%A9"))
+  // the same browser after the session is gone
+  visitor.cookie = String.new()
+  assert(testing.open(site, visitor, "/").body.contains("theme [dark; é]"))
+  // a live session is the truth, not what the browser sends
+  var forged = testing.browser()
+  forged.cookie = visitor.cookie.clone()
+  forged.jar.push((String.from("yarrow_v_theme"), String.from("other")))
+  assert(testing.open(site, forged, "/").body.contains("theme [dark; é]"))
+  // markup in a cookie is text
+  var hostile = testing.browser()
+  hostile.jar.push((String.from("yarrow_v_theme"), String.from("%3Cb%3E")))
+  assert(testing.open(site, hostile, "/").body.contains("theme [&lt;b&gt;]"))
+  // emptied, the cookie is removed
+  let cleared = testing.send(site, visitor, "/", "click", "theme", "")
+  assert(testing.header(cleared, "Set-Cookie").contains("yarrow_v_theme=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"))
+}
+
+test "cookie variables of an HTTPS site are host-only and secure" {
+  var app = application()
+  app.require_secure_cookies()
+  let site = server.test_client(move app)
+  var visitor = testing.browser()
+  let _ = testing.open(site, visitor, "/")
+  let set = testing.send(site, visitor, "/", "click", "theme", "__rx_value=dark")
+  let line = testing.header(set, "Set-Cookie")
+  assert(line.starts_with("__Host-yarrow_v_theme=dark;"))
+  assert(line.ends_with("; Secure"))
+}
+
+test "local variables are written after events and taken in once per session" {
+  let site = server.test_client(application())
+  var visitor = testing.browser()
+  let page = testing.open(site, visitor, "/")
+  assert(page.body.contains(" data-rx-store=\"draft\""))
+  // without the token nothing is taken in
+  let token = visitor.token.clone()
+  visitor.token = String.from("forged")
+  assert(testing.send(site, visitor, "/", "restore", "restore", "draft=stolen").status == 403)
+  visitor.token = move token
+  let back = testing.send(site, visitor, "/", "restore", "restore", "draft=a+%26+%3Cb%3E&done=9")
+  assert(back.status == 200)
+  assert(back.body.contains("draft [a &amp; &lt;b&gt;]"))
+  assert(back.body.contains("Done 0;"))
+  assert(back.body.contains("restores 1"))
+  assert(testing.header(back, "X-Yarrow-Store").eq("draft=a%20%26%20%3Cb%3E"))
+  let again = testing.send(site, visitor, "/", "restore", "restore", "draft=other")
+  assert(again.body.contains("restores 1"))
+  assert(!again.body.contains("other"))
+  let changed = testing.send(site, visitor, "/", "click", "draft", "__rx_value=next")
+  assert(testing.header(changed, "X-Yarrow-Store").eq("draft=next"))
+  let removed = testing.send(site, visitor, "/", "click", "draft", "")
+  assert(testing.header(removed, "X-Yarrow-Store").eq("draft="))
+}
+
+test "export writes the pages that need no server" {
+  let out = "{env.temp_dir()}/yarrow-export-{env.pid()}"
+  var routes = yarrow.pages<Work>()
+  let _ = routes.add("/", "Work", home).unwrap()
+  let _ = routes.add("/about/us", "Us", home).unwrap()
+  let _ = routes.live("/watch", "Watch", watched).unwrap()
+  let _ = routes.add("/private", "Private", home).unwrap()
+  let _ = routes.guard("/private", sign_in_first).unwrap()
+  routes.missing("Lost", lost)
+  let app = yarrow.app(move routes, start, SECRET).unwrap()
+  let files = yarrow.export(app, out).unwrap()
+  assert(files.len() == 3)
+  let front = fs.read_to_string("{out}/index.html").unwrap()
+  assert(front.contains("Done 0;"))
+  assert(!front.contains("<script"))
+  assert(front.contains("form-action 'none'"))
+  assert(!front.contains("data-rx-token"))
+  assert(fs.read_to_string("{out}/about/us/index.html").unwrap().contains("<title>Us</title>"))
+  assert(fs.read_to_string("{out}/404.html").unwrap().contains("Not here"))
+  assert(!fs.exists("{out}/private"))
+  assert(!fs.exists("{out}/watch"))
+  var args = List<String>.new()
+  args.push(String.from("export"))
+  args.push("{out}/again")
+  assert(yarrow.command(application(), args) == 0)
+  assert(fs.exists("{out}/again/index.html"))
+  var wrong = List<String>.new()
+  wrong.push(String.from("serve"))
+  wrong.push(String.from("none"))
+  assert(yarrow.command(application(), wrong) == 2)
+  let _ = fs.remove_dir_all(out)
+}
+
+fn sign_in_first(state: view Work) -> Option<String> { return Some(String.from("/")) }

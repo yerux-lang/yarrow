@@ -286,6 +286,62 @@ replacing them: focus, selection and what is being typed stay where they are.
 `app.hub()` is a handle that a thread can keep: `hub.publish("/path", line)` redraws the live page at that path in
 every browser. See [examples/panel](examples/panel/).
 
+## Jobs that go on after the answer
+
+Name a job in `State.task` after an event. A worker then calls `State.work` with a copy of the latest state, outside
+every lock, so it may take long; what it reports goes to `State.progress`, which changes the state under the lock,
+and a live page is pushed again. It goes on until `work` answers None.
+
+```
+fn task(view self, page: view String, event: view yarrow.Event) -> Option<String> {
+  if event.action.eq("import") { return Some(String.from("import")) }
+  return None
+}
+
+fn work(view self, page: view String, job: view String, step: Int) -> Option<yarrow.Event> {
+  if step >= 100 { return None }
+  return Some(yarrow.report("imported", load_row(step)))
+}
+
+fn progress(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+  self.rows.push(event.value.clone())
+  return Ok(true)
+}
+```
+
+Here `load_row` stands for your own slow work. Show the page with `.live` so the browser sees each step. No browser
+can call `progress`. A job runs once per session at a time, at most 256 jobs wait, and each takes at most 10000
+steps (`limit_task_steps`). It ends when its session does (signing out included) or when the page's guard would
+turn the visitor away; it does not keep an idle session alive. `serve` runs 2 workers (`use_task_workers`); in a
+test, `testing.run_tasks(client)` runs the waiting jobs.
+
+## Routes of your own and middleware
+
+```
+let added = site.api("GET", "/api/items/:id", item)?   // fn item(req: view server.Request, found: view yarrow.Params) -> server.Response
+site.before(gate)                                      // fn gate(req: view server.Request) -> Option<server.Response>
+site.after(stamp)                                      // fn stamp(req: view server.Request, answer: mut server.Response)
+```
+
+API routes have no session and no event token. A request other than GET or HEAD that a browser sends from another
+site is refused; authorize everything else yourself (`server.bearer_token`), do not trust a cookie alone, and
+escape what you put in a page. `before` sees every request, live connections included, and may answer in its place;
+`after` sees every answer that is not a stream or a socket. A refused event stream carries only the status and body.
+
+## What the browser keeps
+
+`State.cookie_vars` gives cookies to write and `restore_cookies` receives them back; `local_vars` and
+`restore_local` do the same with `localStorage`. Both are taken in only by a new session: while it lasts, the state
+is the truth. Names are letters, digits and `_`, 16 of each kind, values up to 2048 bytes once percent-encoded, and
+an empty value removes the entry. The visitor can read and change them: check what comes back.
+
+## Static copy and command line
+
+`yarrow.export(app, directory)` writes each page with a plain path, no guard and no live updates as `index.html`
+under its path (and the missing page as `404.html`), without script and with forms that send nowhere: use it for pages that
+are only read.
+`yarrow.command(app, arguments)` serves (`serve PORT`) or exports (`export DIRECTORY`).
+
 ## Examples
 
 | Directory | What it shows |
@@ -317,6 +373,12 @@ every browser. See [examples/panel](examples/panel/).
 | `State.then(page, event)` | optional: the action to run next on the same copy (at most 4 in a chain) |
 | `Pages.missing(title, display)` | the page for unknown paths, status 404 |
 | `State.load(path)` | optional: fill the state when a page is opened |
+| `State.task work progress`, `yarrow.report` | optional: jobs that report while they work |
+| `State.cookie_vars restore_cookies local_vars restore_local` | optional: what the browser keeps |
+| `App.api(method, path, handler)` | a route of your own |
+| `App.before(guard)`, `App.after(finish)` | middleware |
+| `App.use_task_workers(n)`, `App.limit_task_steps(n)` | limits of jobs (2, 10000) |
+| `yarrow.run_tasks(app)`, `yarrow.export(app, dir)`, `yarrow.command(app, args)` | jobs without `serve`, static copy, command line |
 | `State.announce(page, event)` | optional: a line for everyone on a live page |
 | `App.use_styles(css)` | your style rules, after the built-in ones |
 | `App.hub()`, `Hub.publish(path, line)` | announce from outside an event, from any thread |
@@ -327,7 +389,7 @@ every browser. See [examples/panel](examples/panel/).
 | `yarrow.ui` | `stack div heading paragraph text button input password select field form items item label link`, `props`, `scoped`, `Node.append`, `Node.keyed`, `Node.styled`, `render` |
 | `yarrow.store` | `open`, `Db.execute query atomically advance_clock`, `bag`, `Bag.set get remove encode`, `sessions(db, ttl)`, `Sessions.save load touch delete sweep count` |
 | `yarrow.models` | `model`, `integer real text blob`, `Column.required unique default`, `Model.insert get all find update delete count`, `Row`, `migration`, `create_table`, `add_column`, `migrate`, `current_version` |
-| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, with `server.test_client(app)` |
+| `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, `run_tasks`, `kept`, `cookies`, with `server.test_client(app)` |
 
 Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
 `HttpOnly`, and the page runs only its own script (a nonce in `Content-Security-Policy`). Authorize actions in
@@ -339,16 +401,16 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
-| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors, event chaining (`then`) | cached vars, substates, browser storage, mixins |
-| Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load | partial updates while a handler runs |
+| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors, event chaining (`then`), cookies and `localStorage` | cached vars, substates, mixins |
+| Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load, background jobs with updates step by step | updates from inside `update` itself |
 | Pages | several routes, path parameters and wildcards (live pages too), a 404 page, titles, descriptions, live pages, navigation without reload, redirects from events, guarded pages | query strings |
 | Layout and text | stack, row, grid, responsive grid, card, headings, quote, code, lists, divider, spacer | breakpoints |
 | Forms | text, password, select, checkbox, switch, date, radio, slider, textarea, validation rules, uploads checked by their bytes | upload progress |
 | Data | table (sorting, search, paging), badge, callout, progress, bar, line, area and pie charts, icons, keyed lists, markdown | editable data grid |
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
-| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`), state bound to the cookie session through `resume_session`, `save_session` and `end_session` | relations and querysets, custom API routes, roles, OAuth |
-| Tooling | in-process test browser, script tests | CLI, hot reload, deploy, wrapping JavaScript libraries |
+| Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`), state bound to the cookie session through `resume_session`, `save_session` and `end_session`, routes of your own, middleware | relations and querysets, roles, OAuth |
+| Tooling | in-process test browser, script tests, static copy, `serve` and `export` command line | project scaffolding, hot reload, deploy, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk, libreta (models, migrations and sessions on a database) | |
 
 ## Limits

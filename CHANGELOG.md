@@ -2,7 +2,21 @@
 
 ## Unreleased
 
+- Jobs that go on after the answer: `State.task` names one, `State.work` does a step of it outside every lock and
+  `State.progress` takes in what it reported; live pages are pushed after each step. `App.use_task_workers`,
+  `App.limit_task_steps`, `yarrow.run_tasks` and `testing.run_tasks`.
+- Routes of your own: `App.api(method, path, handler)`.
+- Middleware: `App.before` and `App.after`.
+- What the browser keeps: cookies (`State.cookie_vars`, `restore_cookies`) and `localStorage`
+  (`State.local_vars`, `restore_local`); `testing.kept` and `testing.cookies`.
+- `yarrow.export` writes a static copy of the pages that need no server, and `yarrow.command` gives a site the
+  `serve PORT` and `export DIRECTORY` command line.
 - Tests for `widgets.toast`. No change of behavior.
+
+### Check when updating
+
+- An event of kind `restore` is new: it goes to `State.restore_local`, never to `update`.
+- A `testing.Browser` has a third field, `jar`: make one with `testing.browser()`.
 
 ## 1.1.0
 

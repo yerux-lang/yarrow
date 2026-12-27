@@ -156,3 +156,15 @@ console.log('morph: 1024 seeded sibling trees');
   morph(new Node('DIV', {}, [menu]), new Node('DIV', {}, [details(false, 'rx-menu')]), 'click', null);
   assert.ok(!menu.hasAttribute('open'), 'a menu closes with the answer');
 }
+{
+  const { storedFields, keepStore } = require('../src/client.js');
+  const map = new Map([['rx:theme', 'dark'], ['other', 'x']]);
+  const storage = { getItem: k => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) };
+  assert.deepStrictEqual(storedFields('theme draft', storage), [['theme', 'dark']], 'only the declared names that are there');
+  assert.deepStrictEqual(storedFields('', storage), []);
+  keepStore('draft=a%20%26%3Cb%3E%2B&theme=', storage);
+  assert.strictEqual(map.get('rx:draft'), 'a &<b>+');
+  assert.ok(!map.has('rx:theme'), 'an empty value removes the entry');
+  assert.strictEqual(map.get('other'), 'x');
+}
+console.log('storage: localStorage entries kept and handed back');
