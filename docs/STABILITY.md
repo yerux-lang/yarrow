@@ -12,6 +12,7 @@ or change anything listed below, and a major release says how to move ([migratio
 
 ## What it does not cover
 
+- The module `sqlitestore`, which is experimental.
 - Names listed in `tools/internal`: public only so that the modules of the library can call them.
 - Any other field of a public type.
 - The HTML the widgets produce and the class names of the built-in style sheet, beyond what the docs name.\n- The protocol between the page script and the server.\n

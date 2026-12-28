@@ -78,6 +78,27 @@ models: struct Column
 models: struct Migration
 models: struct Model
 models: struct Row
+sqlitestore: Db.fn advance_clock(view self, seconds: Int)
+sqlitestore: Db.fn atomically<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, String>) -> Result<T, String>
+sqlitestore: Db.fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, String>
+sqlitestore: Db.fn now(view self) -> Int
+sqlitestore: Db.fn query(view self, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, String>
+sqlitestore: Migration.fn step(view self, statement: view String) -> Migration
+sqlitestore: Sessions.fn count(view self) -> Result<Int, String>
+sqlitestore: Sessions.fn delete(view self, sid: view String) -> Result<Bool, String>
+sqlitestore: Sessions.fn load(view self, sid: view String) -> Result<Option<store.Bag>, String>
+sqlitestore: Sessions.fn save(view self, sid: view String, data: view store.Bag) -> Result<Bool, String>
+sqlitestore: Sessions.fn sweep(view self) -> Result<Int, String>
+sqlitestore: Sessions.fn touch(view self, sid: view String) -> Result<Bool, String>
+sqlitestore: fn ask(db: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<sqlite.Rows, String>
+sqlitestore: fn migrate(db: view Db, list: view List<Migration>) -> Result<Int, String>
+sqlitestore: fn migration(version: Int, name: view String) -> Migration
+sqlitestore: fn open(path: view String) -> Result<Db, String>
+sqlitestore: fn run(db: mut sqlite.Database, text: view String, args: view sqlite.Args) -> Result<Int, String>
+sqlitestore: fn sessions(db: view Db, ttl_seconds: Int) -> Result<Sessions, String>
+sqlitestore: struct Db
+sqlitestore: struct Migration
+sqlitestore: struct Sessions
 store: Bag.fn encode(view self) -> String
 store: Bag.fn get(view self, key: view String) -> Option<String>
 store: Bag.fn get_or(view self, key: view String, fallback: view String) -> String

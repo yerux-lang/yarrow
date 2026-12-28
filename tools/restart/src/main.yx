@@ -1,0 +1,41 @@
+// The two halves of tools/restart_test.sh: `write FILE` saves and then waits to be killed, `read FILE` is a new
+// process that must find what was saved.
+import yarrow
+import yarrow.sqlitestore
+import yarrow.store
+import std.env
+import std.io
+import std.sqlite
+import std.time
+
+fn step(mode: view String, path: view String) -> Result<Bool, String> {
+  let db = sqlitestore.open(path)?
+  let kept = sqlitestore.sessions(db, 3600)?
+  let none = sqlite.args()
+  if mode.eq("write") {
+    var bag = store.bag()
+    bag.set("clicks", "7")
+    let saved = kept.save("visitor", bag)?
+    // left open: the kill below must undo it
+    return db.atomically(|conn| {
+      let empty = sqlite.args()
+      let gone = sqlitestore.run(conn, "DELETE FROM yarrow_sessions", empty)?
+      let shown = io.write_stdout("ready\n")
+      time.sleep_ms(60000)
+      return Ok(false)
+    })
+  }
+  match kept.load("visitor")? {
+    Some(found) => { return Ok(found.get_or("clicks", "").eq("7")) }
+    None => { return Ok(false) }
+  }
+}
+
+fn main() {
+  let args = env.args()
+  if args.len() != 3 { print("usage: restart write|read FILE"); return }
+  match step(args.at(1), args.at(2)) {
+    Ok(found) => { print("found {found}") }
+    Err(problem) => { print(problem) }
+  }
+}

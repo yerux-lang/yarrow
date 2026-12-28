@@ -10,7 +10,7 @@ Current version: **1.2.0** ([changes](CHANGELOG.md)).
 
 ## Install
 
-You need Yerux 3.5.0 or later:
+You need Yerux 3.11.0 or later:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/yerux-lang/yerux/main/install.sh | sh
@@ -20,7 +20,7 @@ Then depend on this repository from your `yerux.toml`:
 
 ```toml
 [dependencies]
-yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v1.2.0" }
+yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v1.3.0" }
 ```
 
 ## Five minutes
@@ -177,6 +177,12 @@ own, and `yarrow.store.sessions` is made for that: keep it in the state, shared 
 
 What is saved, and as what, is yours to choose; how long a session can be resumed is the time of your store.
 [tests/resume.yx](tests/resume.yx) is a complete example.
+
+`yarrow.sqlitestore` (experimental) is the same store in an SQLite file, through `std.sqlite`:
+`sqlitestore.open(file)`, then `sqlitestore.sessions(db, ttl_seconds)` with the methods of `store.Sessions`. It also has
+`db.execute`, `db.query` and `db.atomically` with bound values, and numbered migrations
+(`sqlitestore.migrate(db, list)`) for tables of your own. Several processes may share the file. Only a program that
+imports the module needs `libsqlite3.so.0`.
 
 ## WebSocket
 

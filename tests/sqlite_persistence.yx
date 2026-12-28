@@ -1,0 +1,118 @@
+// mode: run
+// Sessions and migrations on `sqlitestore`: reopening, expiry, hostile input and damaged files.
+import sqlitestore
+import store
+import std.sqlite
+import std.fs
+
+fn scratch(name: view String) -> String {
+  let path = "/tmp/yarrow-sqlite-{name}.db"
+  let _ = fs.remove_file(path)
+  return path
+}
+
+fn plan() -> List<sqlitestore.Migration> {
+  var list = List<sqlitestore.Migration>.new()
+  list.push(sqlitestore.migration(1, "notes").step("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"))
+  return move list
+}
+
+fn count_notes(db: view sqlitestore.Db) -> Int {
+  let none = sqlite.args()
+  return db.query("SELECT count(*) FROM notes", none).unwrap().get_int(0, 0)
+}
+
+fn fill(path: view String) {
+  let db = sqlitestore.open(path).unwrap()
+  assert(sqlitestore.migrate(db, plan()).unwrap() == 1)
+  let kept = sqlitestore.sessions(db, 3600).unwrap()
+  var bag = store.bag()
+  bag.set("name", "día ✓")
+  assert(kept.save("a", bag).unwrap())
+  bag.set("name", "otra")
+  assert(kept.save("a", bag).unwrap())
+  var a = sqlite.args()
+  a.add(sqlite.text("first"))
+  assert(db.execute("INSERT INTO notes (body) VALUES (?)", a).unwrap() == 1)
+}
+
+test "sessions and rows come back after the file is closed and opened again" {
+  let path = scratch("reopen")
+  fill(path)
+  let db = sqlitestore.open(path).unwrap()
+  assert(sqlitestore.migrate(db, plan()).unwrap() == 0)
+  let kept = sqlitestore.sessions(db, 3600).unwrap()
+  assert(kept.count().unwrap() == 1)
+  assert(kept.load("a").unwrap().unwrap().get_or("name", "").eq("otra"))
+  assert(count_notes(db) == 1)
+}
+
+test "identifiers and values that look like SQL stay data" {
+  let db = sqlitestore.open(scratch("hostile")).unwrap()
+  assert(sqlitestore.migrate(db, plan()).unwrap() == 1)
+  let kept = sqlitestore.sessions(db, 3600).unwrap()
+  let sid = "x'); DROP TABLE yarrow_sessions; --"
+  var nul = String.from("a")
+  nul.push_byte(0)
+  nul.push_str("b")
+  var bag = store.bag()
+  bag.set("' OR '1'='1", nul)
+  assert(kept.save(sid, bag).unwrap())
+  assert(kept.load("' OR '1'='1").unwrap().is_none())
+  assert(kept.load(sid).unwrap().unwrap().get("' OR '1'='1").unwrap().len() == 3)
+  assert(!kept.delete("%").unwrap())
+  assert(kept.count().unwrap() == 1)
+  assert(kept.save("", bag).is_err())
+  var long = String.new()
+  for i in 0..129 { long.push_str("s") }
+  assert(kept.load(long).is_err())
+  var a = sqlite.args()
+  a.add(sqlite.text("1); DROP TABLE notes; --"))
+  assert(db.execute("INSERT INTO notes (body) VALUES (?)", a).unwrap() == 1)
+  assert(count_notes(db) == 1)
+}
+
+test "expired sessions are not served" {
+  let db = sqlitestore.open(scratch("expiry")).unwrap()
+  let kept = sqlitestore.sessions(db, 60).unwrap()
+  let bag = store.bag()
+  assert(kept.save("a", bag).unwrap())
+  assert(kept.save("b", bag).unwrap())
+  db.advance_clock(61)
+  assert(!kept.touch("a").unwrap())
+  assert(kept.load("a").unwrap().is_none())
+  assert(kept.sweep().unwrap() == 1)
+  assert(kept.count().unwrap() == 0)
+}
+
+test "a failed migration leaves nothing behind, and a different history is refused" {
+  let db = sqlitestore.open(scratch("migrate")).unwrap()
+  var bad = plan()
+  bad.push(sqlitestore.migration(2, "broken").step("CREATE TABLE half (x INTEGER)").step("CREATE TABLE ("))
+  assert(sqlitestore.migrate(db, bad).is_err())
+  let none = sqlite.args()
+  assert(db.query("SELECT count(*) FROM half", none).is_err())
+  assert(sqlitestore.migrate(db, plan()).unwrap() == 0)
+  var other = List<sqlitestore.Migration>.new()
+  other.push(sqlitestore.migration(1, "something else").step("CREATE TABLE z (x INTEGER)"))
+  assert(sqlitestore.migrate(db, other).is_err())
+  let empty = List<sqlitestore.Migration>.new()
+  assert(sqlitestore.migrate(db, empty).is_err())
+}
+
+test "a file that is not a database, and damaged session data, give errors" {
+  let path = scratch("garbage")
+  var noise = String.new()
+  for i in 0..8192 { noise.push_byte((i * 31 + 7) % 256) }
+  let _ = fs.write(path, noise)
+  assert(sqlitestore.open(path).is_err())
+  assert(sqlitestore.open(":memory:").is_err())
+  assert(sqlitestore.open("").is_err())
+  let db = sqlitestore.open(scratch("damaged")).unwrap()
+  let kept = sqlitestore.sessions(db, 60).unwrap()
+  let bag = store.bag()
+  assert(kept.save("a", bag).unwrap())
+  let none = sqlite.args()
+  assert(db.execute("UPDATE yarrow_sessions SET data = '1:99:ab'", none).unwrap() == 1)
+  assert(kept.load("a").is_err())
+}

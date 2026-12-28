@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.3.0
+
+Needs Yerux 3.11.0 or newer.
+
+- `sqlitestore` (new, experimental): sessions that survive a restart, and numbered migrations for your own tables,
+  in an SQLite file through `std.sqlite`. Only programs that import it need `libsqlite3.so.0`.
+- `store`, `models` and the rest do not change.
+
 ## 1.2.0
 
 - Jobs that go on after the answer: `State.task` names one, `State.work` does a step of it outside every lock and
