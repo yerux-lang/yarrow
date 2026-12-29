@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The `install.sh` of `deploy` no longer leaves the site down after several installs in a row (systemd refused the
+  sixth start within ten seconds, and the way back with it), makes `/opt/NAME` readable by the service whatever the
+  umask, puts the unit before back together with the program, and says when the version before does not answer either.
+
 ## 1.4.0
 
 - `yarrow.command` has `deploy DIRECTORY DOMAIN [PORT]`: the program, a systemd unit, the configuration of Caddy

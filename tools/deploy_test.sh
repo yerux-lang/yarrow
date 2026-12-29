@@ -46,8 +46,12 @@ APP
 cat > "$work/bin/systemctl" <<'FAKE'
 #!/usr/bin/env bash
 work="$YARROW_TEST_WORK"
+# like systemd, it refuses a sixth start until `reset-failed` forgets the ones before
+if [[ $1 == reset-failed ]]; then rm -f "$work/starts"; fi
 [[ $1 == restart ]] || exit 0
+echo >> "$work/starts"
 if [[ -f $work/pid ]]; then kill "$(cat "$work/pid")" 2>/dev/null; rm -f "$work/pid"; sleep 0.2; fi
+if (( $(wc -l < "$work/starts") > 5 )); then exit 1; fi
 exec_line="$(sed -n 's/^ExecStart=//p' "$DESTDIR/etc/systemd/system/$2.service")"
 (
   set -a
@@ -73,16 +77,27 @@ grep -q 'client_max_body_size 1048576;' "$work/out/nginx.conf" || fail "the prox
 if "$work/shop" deploy "$work/out" shop.example.org >/dev/null; then fail "a directory with files is overwritten"; fi
 if "$work/shop" deploy "$work/bad" 'x.org; rm' >/dev/null; then fail "a domain with spaces is taken"; fi
 
-bash "$work/out/install.sh" >/dev/null || fail "the install fails"
+(umask 077 && bash "$work/out/install.sh" >/dev/null) || fail "the install fails"
+[[ $(stat -c %a "$DESTDIR/opt/shop") == 755 ]] || fail "the service cannot reach its program under umask 077"
 [[ $(curl --silent --max-time 2 "http://127.0.0.1:$port/_yarrow/health") == ok ]] || fail "no health answer"
 curl --silent --max-time 2 --dump-header - --output /dev/null "http://127.0.0.1:$port/" | grep -q '__Host-yarrow_sid=.*Secure' ||
   fail "the session cookie of a deployed site is not Secure"
 [[ $(stat -c %a "$DESTDIR/etc/shop/env") == 600 ]] || fail "others can read the secret"
 key="$(cat "$DESTDIR/etc/shop/env")"
 
+for round in 1 2 3 4 5 6 7; do
+  bash "$work/out/install.sh" >/dev/null 2>&1 || fail "update $round in a row is refused"
+done
+
 # a version that does not start: the one before comes back, with the same secret
 printf '#!/bin/sh\nexit 1\n' > "$work/out/shop"
-if bash "$work/out/install.sh" >/dev/null 2>&1; then fail "a broken version is taken as installed"; fi
+# it also asks for another port: the unit before has to come back with the program
+cp "$work/out/shop.service" "$work/unit"
+sed -i "s/ serve $port\$/ serve $((port + 1))/" "$work/out/shop.service"
+sed -i "s/^port=$port\$/port=$((port + 1))/" "$work/out/install.sh"
+if bash "$work/out/install.sh" >"$work/said" 2>&1; then fail "a broken version is taken as installed"; fi
+grep -q "the version before is back, on 127.0.0.1:$port" "$work/said" || { cat "$work/said"; fail "the way back is not said"; }
+cmp -s "$DESTDIR/etc/systemd/system/shop.service" "$work/unit" || fail "the unit left is not the one before"
 [[ $(curl --silent --max-time 5 --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$port/_yarrow/health") == ok ]] ||
   fail "the version before did not come back"
 cmp -s "$DESTDIR/opt/shop/shop" "$work/shop" || fail "the program left is not the one before"

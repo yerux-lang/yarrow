@@ -385,7 +385,8 @@ yerux build --release src/main.yx -o my-site
 ```
 
 `install.sh` puts the program in `/opt/my-site`, runs it as a system service with a user of its own, on
-127.0.0.1 only, and checks `GET /_yarrow/health`; if the new version does not answer, the one before comes back.
+127.0.0.1 only, and checks `GET /_yarrow/health`; if the new version does not answer, the program and the unit
+before come back.
 The first time, it makes `/etc/my-site/env` with `YARROW_SESSION_KEY` (read it with `env.get` and pass it to
 `yarrow.app`) and `YARROW_SECURE_COOKIES=1`, which `yarrow.command` applies. What the site writes by relative
 paths stays in `/var/lib/my-site`. You bring the proxy with TLS (`Caddyfile`, or `nginx.conf` and certbot) and the
