@@ -270,6 +270,7 @@ yarrow: fn params(pattern: view String, path: view String) -> Option<Params>
 yarrow: fn report(action: view String, value: view String) -> Event
 yarrow: fn run_tasks<S: Clone + State>(app: view App<S>) -> Int
 yarrow: fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int
+yarrow: fn serve_at<S: Clone + State>(site: App<S>, host: view String, port: Int) -> Int
 yarrow: fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop)
 yarrow: struct App
 yarrow: struct Event

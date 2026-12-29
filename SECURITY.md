@@ -27,3 +27,5 @@ application owns its business authorization and any access to shared storage.
   protected routes even if a peer omits Origin. Limits on HTTP body and WebSocket message size
   come from the server configuration. Bound concurrent streams and sessions at the edge.
   Disable proxy caching for server-sent events.
+- `serve_at` and `serve PORT ADDRESS` can listen beyond the machine, without TLS: restrict who can connect.
+- `dev` is for your own machine: it builds what is in the directory and answers which build is serving to anyone.

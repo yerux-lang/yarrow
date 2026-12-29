@@ -1,7 +1,9 @@
 // yarrow: reactive web interfaces rendered on the server. See ../README.md.
 import browser_script
+import devserver
 import ui
 import std.crypto
+import std.env
 import std.fs
 import std.hash
 import std.io
@@ -417,6 +419,8 @@ pub struct App<S> {
   jobs: Locked<List<Job>>,
   task_workers: Int,
   task_steps: Int,
+  /// the build a server started by `dev` is; "" otherwise
+  dev: String,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
@@ -434,7 +438,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
   return Ok(App<S> {
     apis: List<Endpoint>.new(), guards: List<shared fn(view server.Request) -> Option<server.Response>>.new(),
     finishers: List<shared fn(view server.Request, mut server.Response)>.new(), jobs: Locked.new(List<Job>.new()),
-    task_workers: 2, task_steps: 10000,
+    task_workers: 2, task_steps: 10000, dev: String.new(),
     sockets: false, saving: Atomic<Bool>.new(false),
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     secure_cookies: false,
@@ -869,7 +873,7 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
 }
 
 // `nonce` "" leaves the script out (a static copy); `stored` names the `localStorage` entries, space separated
-fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String, stored: view String) -> String {
+fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String, stored: view String, build: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
@@ -883,7 +887,8 @@ fn document(title: view String, summary: view String, nonce: view String, token:
     page.push_str("<body><main id=\"rx-root\">{fragment}</main></body></html>")
     return move page
   }
-  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}{kept}>{fragment}</main><script nonce=\"{nonce}\">")
+  let watched = if build.is_empty() { String.new() } else { " data-rx-dev=\"{build}\"" }
+  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}{kept}{watched}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
   page.push_str("</script></body></html>")
   return move page
@@ -1041,7 +1046,7 @@ fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String,
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) })
+  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev)
   var answer = server.response(200, "text/html; charset=utf-8", html)
   server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
   if new_cookie { set_cookie(app, answer, id) }
@@ -1607,6 +1612,12 @@ impl < S: Clone + State > server.Handler for App<S> {
   fn handle(view self, req: view server.Request) -> server.Response {
     // a handshake `upgrades` refused must not be answered with a page and a new session
     if asks_socket(req) { return server.text(403, "no socket here") }
+    // asked by the page script of a `dev` server, before any guard of the application
+    if !self.dev.is_empty() && req.path.eq("/_yarrow/dev") {
+      var build = server.text(200, self.dev)
+      guard_headers(build)
+      return move build
+    }
     var answer = match blocked(self, req) {
       Some(refused) => { move refused }
       None => { route(self, req) }
@@ -1689,9 +1700,15 @@ fn endpoint<S>(app: view App<S>, req: view server.Request) -> Option<server.Resp
 }
 
 pub fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int {
-  let address = match net.address("127.0.0.1", port) {
+  return serve_at(move site, "127.0.0.1", port)
+}
+
+/// As `serve`, on the address `host`: "0.0.0.0" accepts connections from other machines, as a container needs.
+/// There is no TLS: put a proxy that has it in front of anything reachable from outside.
+pub fn serve_at<S: Clone + State>(site: App<S>, host: view String, port: Int) -> Int {
+  let address = match devserver.address(host, port) {
     Ok(value) => { move value }
-    Err(_) => { return 2 }
+    Err(problem) => { print(problem.message); return 2 }
   }
   let listener = match net.listen(address) {
     Ok(value) => { move value }
@@ -1767,7 +1784,7 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   if loaded.load(path)? { state = move loaded }
   // without the script there is nothing to run, and a form must not put what was typed in an address
   let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'{app.images}\">"
-  let shown = document(page.title, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "")
+  let shown = document(page.title, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "")
   let html = shown.replace("<meta charset=\"utf-8\">", policy)
   match fs.create_dir_all(folder) {
     Ok(_) => {}
@@ -1779,26 +1796,42 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   }
 }
 
-/// The command line of a site: `serve PORT` or `export DIRECTORY`. Give it what follows the program's name; the
-/// result is the exit code (2 for a wrong command).
+/// The command line of a site, for `main`: `serve PORT [ADDRESS]` (127.0.0.1 unless said), `dev PORT [ADDRESS]`
+/// (serves, and builds and restarts at each change of the sources, reloading the browser) and `export DIRECTORY`.
 pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
-  if args.len() == 2 && args.at(0).eq("serve") {
+  if args.len() >= 2 && args.len() <= 4 {
+    let verb = args.at(0).clone()
     var port = 0
-    if args.at(1).parse_int(port) && port > 0 && port <= 65535 {
-      print("listening on http://127.0.0.1:{port}")
-      return serve(move site, port)
+    let numbered = args.at(1).parse_int(port) && port > 0 && port <= 65535
+    let host = if args.len() >= 3 { args.at(2).clone() } else { String.from("127.0.0.1") }
+    let listens = args.len() <= 3 && numbered && devserver.address(host, port).is_ok()
+    if verb.eq("serve") && listens {
+      print("listening on http://{host}:{port}")
+      return serve_at(move site, host, port)
     }
-  }
-  if args.len() == 2 && args.at(0).eq("export") {
-    match export(site, args.at(1)) {
-      Ok(files) => {
-        for i in 0..files.len() { print(files.at(i)) }
-        return 0
+    if verb.eq("dev") && listens { return devserver.run(port, host) }
+    // what `dev` starts: not for people
+    if verb.eq("serve-dev") && args.len() == 4 && numbered {
+      var served = move site
+      served.dev = args.at(3).clone()
+      scope {
+        let watcher = spawn move || devserver.follow_parent()
+        // ends the process: the watcher would keep a scope open for ever when the port is taken
+        env.exit(serve_at(move served, host, port))
       }
-      Err(problem) => { print(problem); return 1 }
+      return 1
+    }
+    if verb.eq("export") && args.len() == 2 {
+      match export(site, args.at(1)) {
+        Ok(files) => {
+          for i in 0..files.len() { print(files.at(i)) }
+          return 0
+        }
+        Err(problem) => { print(problem); return 1 }
+      }
     }
   }
-  print("usage: serve PORT | export DIRECTORY")
+  print("usage: serve PORT [ADDRESS] | dev PORT [ADDRESS] | export DIRECTORY")
   return 2
 }
 

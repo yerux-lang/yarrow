@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # what one process saved in SQLite is read by another (needs libsqlite3.so.0)
 bash tools/restart_test.sh
+# `dev` builds, restarts and stops a real server (needs curl)
+bash tools/dev_test.sh
 # the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)
 diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests

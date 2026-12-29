@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `yarrow.command` has `dev PORT [ADDRESS]`: it serves the project of the current directory, builds it again and
+  restarts it when `src`, `yerux.toml` or `yerux.lock` change, and open pages reload. A change that does not build
+  leaves the last build serving. Linux only.
+- `serve PORT [ADDRESS]` and `yarrow.serve_at(app, host, port)` listen on another address, as "0.0.0.0" in a
+  container.
+
 ## 1.3.0
 
 Needs Yerux 3.11.0 or newer.

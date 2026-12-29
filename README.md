@@ -346,7 +346,33 @@ an empty value removes the entry. The visitor can read and change them: check wh
 `yarrow.export(app, directory)` writes each page with a plain path, no guard and no live updates as `index.html`
 under its path (and the missing page as `404.html`), without script and with forms that send nowhere: use it for pages that
 are only read.
-`yarrow.command(app, arguments)` serves (`serve PORT`) or exports (`export DIRECTORY`).
+`yarrow.command(app, arguments)` serves (`serve PORT [ADDRESS]`), develops (`dev PORT [ADDRESS]`) or exports
+(`export DIRECTORY`).
+
+## The command line and reloading
+
+End `main` with the command line of the site (`std.env`):
+
+```
+var words = env.args()
+let program = words.remove(0)          // the arguments without the name of the program
+match yarrow.app(move routes, initial, secret) {
+  Ok(site) => { env.exit(yarrow.command(move site, words)) }
+  Err(problem) => { print(problem) }
+}
+```
+
+```sh
+yerux run -- dev 8000             # in the directory of yerux.toml
+./my-site serve 8000              # the built program; 127.0.0.1
+./my-site serve 8000 0.0.0.0      # every address, as a container needs; put a proxy with TLS in front
+```
+
+`dev` builds the project with `yerux` (or the program named in `YERUX`) and serves it. When something under `src`,
+`yerux.toml` or `yerux.lock` changes, it builds again, restarts the server and the open pages reload. A change that
+does not build is reported and the last build goes on serving. The state in memory starts again with each restart,
+unless `resume_session` brings it back. Stopping `dev` stops its server. It runs on Linux, and the sources of
+path dependencies are not watched.
 
 ## Examples
 
@@ -374,7 +400,7 @@ are only read.
 | `yarrow.app(pages, initial, secret)` | the application, a `server.Handler`; the secret has 32 bytes or more |
 | `App.limit_streams(n)` | open event streams allowed (32); each holds a worker |
 | `App.live_for(ms)` | how long a stream lasts before the browser reconnects (60000); 0 sends once |
-| `yarrow.serve(app, port)` | listens on 127.0.0.1 until stopped |
+| `yarrow.serve(app, port)` | listens on 127.0.0.1 until stopped; `serve_at(app, host, port)` on another address |
 | `State.update(page, event)` | `Ok(true)` keeps the change, `Ok(false)` drops it, `Err` answers 422 |
 | `State.then(page, event)` | optional: the action to run next on the same copy (at most 4 in a chain) |
 | `Pages.missing(title, display)` | the page for unknown paths, status 404 |
@@ -416,7 +442,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`), state bound to the cookie session through `resume_session`, `save_session` and `end_session`, routes of your own, middleware | relations and querysets, roles, OAuth |
-| Tooling | in-process test browser, script tests, static copy, `serve` and `export` command line | project scaffolding, hot reload, deploy, wrapping JavaScript libraries |
+| Tooling | in-process test browser, script tests, static copy, `serve`, `dev` (rebuild, restart and browser reload) and `export` command line, project scaffolding (`yerux new NAME --yarrow`) | hot reload that keeps the state, deploy, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk, libreta (models, migrations and sessions on a database) | |
 
 ## Limits

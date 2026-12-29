@@ -1,0 +1,205 @@
+// The `dev` command: builds the project again when a source file changes and restarts its server. The page script
+// notices the new build and reloads. See `yarrow.command`.
+import std.crypto
+import std.env
+import std.fs
+import std.hash
+import std.io
+import std.net
+import std.process
+import std.time
+
+/// What `dev` watches, as one hash: `yerux.toml`, `yerux.lock` and every file under `src` of `project`. Another
+/// value means that something was written, added, renamed or removed.
+pub fn fingerprint(project: view String) -> String {
+  var seen = String.new()
+  note(seen, "{project}/yerux.toml")
+  note(seen, "{project}/yerux.lock")
+  walk(seen, "{project}/src", 0)
+  return hash.hmac_sha256("yarrow-dev", seen)
+}
+
+fn note(seen: mut String, path: view String) {
+  match fs.read_to_string(path) {
+    Ok(content) => { seen.push_str("{path}:{content.len()}:{content}\n") }
+    Err(_) => {}
+  }
+}
+
+fn walk(seen: mut String, folder: view String, depth: Int) {
+  if depth > 16 { return }
+  let entries = match fs.read_dir_entries(folder) {
+    Ok(found) => { move found }
+    Err(_) => { return }
+  }
+  for i in 0..entries.len() {
+    let name = entries.at(i).name.clone()
+    // editors leave hidden swap and lock files beside the sources
+    if name.starts_with(".") { continue }
+    let path = "{folder}/{name}"
+    match entries.at(i).kind {
+      fs.FileKind.Dir => { walk(seen, path, depth + 1) }
+      fs.FileKind.File => {
+        seen.push_str("{path}\n")
+        note(seen, path)
+      }
+      _ => {}
+    }
+  }
+}
+
+/// Whether `host` is an address `serve` can listen on: an IPv4 or IPv6 literal such as "127.0.0.1" or "0.0.0.0".
+pub fn address(host: view String, port: Int) -> Result<net.SocketAddr, io.IoError> {
+  if !literal(host) { return Err(io.custom_error(io.IoErrorKind.InvalidInput, "not an IPv4 or IPv6 address")) }
+  var found = net.address("127.0.0.1", port)?
+  // `net.address` takes only a literal of the program; the listener parses what is put here
+  found.ip = host.clone()
+  return Ok(move found)
+}
+
+// Four numbers up to 255 with dots, or hexadecimal groups with at least two colons.
+fn literal(host: view String) -> Bool {
+  if host.contains(":") {
+    var colons = 0
+    for i in 0..host.len() {
+      let b = host.byte(i)
+      if b == 58 { colons = colons + 1 }
+      else if !((b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) || b == 46) { return false }
+    }
+    return colons >= 2
+  }
+  let parts = host.split(".")
+  if parts.len() != 4 { return false }
+  for i in 0..parts.len() {
+    let part = String.from(parts.at(i))
+    var n = 0
+    if part.len() > 3 || !part.parse_int(n) || n < 0 || n > 255 || part.starts_with("+") || part.starts_with("-") { return false }
+  }
+  return true
+}
+
+// Ends the server when the `dev` that started it is gone: it holds the other end of standard input.
+pub fn follow_parent() -> Int {
+  while true {
+    match io.read_line() {
+      Ok(line) => {
+        match line {
+          Some(_) => {}
+          None => { break }
+        }
+      }
+      Err(_) => { break }
+    }
+  }
+  env.exit(0)
+  return 0
+}
+
+fn compile(compiler: view String, project: view String, out: view String) -> Bool {
+  var command = process.command(compiler)
+  command.arg("build")
+  command.arg("-o")
+  command.arg(out)
+  command.set_dir(project)
+  var child = match process.start(command) {
+    Ok(started) => { move started }
+    Err(_) => {
+      print("cannot run `{compiler}`: put yerux in PATH or name it in the YERUX variable")
+      return false
+    }
+  }
+  match child.wait() {
+    Ok(status) => { return status.code == 0 && status.signal == 0 }
+    Err(_) => { return false }
+  }
+}
+
+fn launch(program: view String, project: view String, port: Int, host: view String) -> Option<process.Child> {
+  let boot = match crypto.random_hex(8) {
+    Ok(id) => { move id }
+    Err(_) => { return None }
+  }
+  var command = process.command(program)
+  command.arg("serve-dev")
+  command.arg("{port}")
+  command.arg(host)
+  command.arg(boot)
+  command.set_dir(project)
+  command.set_stdin(process.Stdio.Piped)
+  match process.start(command) {
+    Ok(started) => { return Some(move started) }
+    Err(_) => { return None }
+  }
+}
+
+fn stop(running: mut List<process.Child>) {
+  while !running.is_empty() {
+    var child = running.remove(0)
+    let killed = child.kill()
+    let ended = child.wait()
+  }
+}
+
+/// Builds the project of the current directory, serves it on `host`:`port` and does it again at each change, until
+/// the process is stopped. A change that does not build leaves the last build serving.
+pub fn run(port: Int, host: view String) -> Int {
+  let project = String.from(".")
+  if !fs.exists("yerux.toml") {
+    print("dev: run it in the directory of yerux.toml")
+    return 2
+  }
+  let compiler = env.get_or("YERUX", "yerux")
+  let work = "{env.temp_dir()}/yarrow-dev-{env.pid()}"
+  match fs.create_dir_all(work) {
+    Ok(_) => {}
+    Err(_) => { print("dev: cannot create {work}"); return 1 }
+  }
+  var running = List<process.Child>.new()
+  var served = String.new()
+  var seen = String.new()
+  var round = 0
+  while true {
+    var now = fingerprint(project)
+    if !now.eq(seen) {
+      // wait until the files stop changing: an editor may write them in pieces, or several at once
+      while true {
+        time.sleep(time.millis(100))
+        let again = fingerprint(project)
+        if again.eq(now) { break }
+        now = again.clone()
+      }
+      seen = now.clone()
+      round = round + 1
+      let out = "{work}/app{round}"
+      print("dev: building")
+      if compile(compiler, project, out) {
+        stop(running)
+        if !served.is_empty() { let gone = fs.remove_file(served) }
+        served = out.clone()
+        match launch(out, project, port, host) {
+          Some(child) => {
+            running.push(move child)
+            print("dev: listening on http://{host}:{port}")
+          }
+          None => { print("dev: cannot start the server") }
+        }
+      } else if running.is_empty() {
+        print("dev: the build failed; waiting for a change")
+      } else {
+        print("dev: the build failed; the last build is still serving")
+      }
+    } else if !running.is_empty() {
+      var ended = false
+      match running[0].try_wait() {
+        Ok(status) => { ended = status.is_some() }
+        Err(_) => { ended = true }
+      }
+      if ended {
+        stop(running)
+        print("dev: the server ended; waiting for a change")
+      }
+    }
+    time.sleep(time.millis(300))
+  }
+  return 0
+}

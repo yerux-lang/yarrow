@@ -168,3 +168,23 @@ console.log('morph: 1024 seeded sibling trees');
   assert.strictEqual(map.get('other'), 'x');
 }
 console.log('storage: localStorage entries kept and handed back');
+(async () => {
+  const { watchBuild } = require('../src/client.js');
+  // the same build, a server that is down, an error page and then another build
+  const answers = [() => 'one', () => { throw new Error('down'); }, () => null, () => 'two'];
+  const asked = [];
+  let reloads = 0;
+  let waits = 0;
+  const ask = async url => {
+    asked.push(url);
+    const body = answers.shift()();
+    return { ok: body !== null, text: async () => body };
+  };
+  await new Promise(done => {
+    watchBuild('one', ask, () => { reloads++; done(); }, turn => { waits++; setImmediate(turn); });
+  });
+  assert.deepStrictEqual(asked, Array(4).fill('/_yarrow/dev'));
+  assert.strictEqual(waits, 3, 'asks again while nothing changed');
+  assert.strictEqual(reloads, 1, 'reloads once, for the other build');
+  console.log('dev: the page reloads when another build serves it');
+})().catch(problem => { console.error(problem); process.exit(1); });

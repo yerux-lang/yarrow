@@ -137,8 +137,17 @@
     }
   }
 
+  // Under `dev`: asks which build is serving, and reloads the page when it is another one. While the server is
+  // restarted nothing answers, and it goes on asking.
+  function watchBuild(build, ask, reload, later) {
+    const turn = () => ask('/_yarrow/dev')
+      .then(response => (response.ok ? response.text() : build))
+      .then(now => (now === build ? later(turn, 500) : reload()), () => later(turn, 500));
+    return turn();
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore };
+    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore, watchBuild };
     return;
   }
 
@@ -267,6 +276,10 @@
   }
 
   listen();
+  if (root.dataset.rxDev) {
+    watchBuild(root.dataset.rxDev, url => fetch(url, { cache: 'no-store' }), () => location.reload(),
+      (next, wait) => setTimeout(next, wait));
+  }
   window.addEventListener('popstate', () => {
     if (location.pathname !== shown) visit(location.pathname + location.search, false);
   });
