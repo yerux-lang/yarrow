@@ -149,7 +149,12 @@ pub fn run(port: Int, host: view String) -> Int {
     return 2
   }
   let compiler = env.get_or("YERUX", "yerux")
-  let work = "{env.temp_dir()}/yarrow-dev-{env.pid()}"
+  // unguessable: in a shared temporary directory nobody else can make it first and swap what is run
+  let tag = match crypto.random_hex(16) {
+    Ok(id) => { move id }
+    Err(_) => { print("dev: no random numbers for the build directory"); return 1 }
+  }
+  let work = "{env.temp_dir()}/yarrow-dev-{tag}"
   match fs.create_dir_all(work) {
     Ok(_) => {}
     Err(_) => { print("dev: cannot create {work}"); return 1 }
