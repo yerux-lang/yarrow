@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `yarrow.command` has `deploy DIRECTORY DOMAIN [PORT]`: the program, a systemd unit, the configuration of Caddy
+  and nginx, an installer that goes back to the version before when the new one does not answer, and `push.sh` to
+  take it to a server over ssh. Linux with systemd.
+- `GET /_yarrow/health` answers `ok`, before any guard.
+- `serve` of `yarrow.command` requires secure cookies when `YARROW_SECURE_COOKIES=1`.
 - `yarrow.command` has `dev PORT [ADDRESS]`: it serves the project of the current directory, builds it again and
   restarts it when `src`, `yerux.toml` or `yerux.lock` change, and open pages reload. A change that does not build
   leaves the last build serving. Linux only.

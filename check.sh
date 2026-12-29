@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 bash tools/restart_test.sh
 # `dev` builds, restarts and stops a real server (needs curl)
 bash tools/dev_test.sh
+# `deploy` writes its files, installs under another root and goes back from a broken version (needs curl)
+bash tools/deploy_test.sh
 # the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)
 diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests

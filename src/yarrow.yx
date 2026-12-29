@@ -1,5 +1,6 @@
 // yarrow: reactive web interfaces rendered on the server. See ../README.md.
 import browser_script
+import deploy
 import devserver
 import ui
 import std.crypto
@@ -1612,6 +1613,12 @@ impl < S: Clone + State > server.Handler for App<S> {
   fn handle(view self, req: view server.Request) -> server.Response {
     // a handshake `upgrades` refused must not be answered with a page and a new session
     if asks_socket(req) { return server.text(403, "no socket here") }
+    // for whoever watches the server, as `install.sh` of `deploy` does: before any guard, and it says nothing else
+    if req.method.eq("GET") && req.path.eq("/_yarrow/health") {
+      var alive = server.text(200, "ok")
+      guard_headers(alive)
+      return move alive
+    }
     // asked by the page script of a `dev` server, before any guard of the application
     if !self.dev.is_empty() && req.path.eq("/_yarrow/dev") {
       var build = server.text(200, self.dev)
@@ -1797,7 +1804,9 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
 }
 
 /// The command line of a site, for `main`: `serve PORT [ADDRESS]` (127.0.0.1 unless said), `dev PORT [ADDRESS]`
-/// (serves, and builds and restarts at each change of the sources, reloading the browser) and `export DIRECTORY`.
+/// (serves, and builds and restarts at each change of the sources, reloading the browser), `export DIRECTORY` and
+/// `deploy DIRECTORY DOMAIN [PORT]` (what a Linux server needs to run this program, see `deploy.write`). With
+/// `YARROW_SECURE_COOKIES=1` in the environment `serve` is as after `require_secure_cookies`.
 pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
   if args.len() >= 2 && args.len() <= 4 {
     let verb = args.at(0).clone()
@@ -1806,8 +1815,25 @@ pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
     let host = if args.len() >= 3 { args.at(2).clone() } else { String.from("127.0.0.1") }
     let listens = args.len() <= 3 && numbered && devserver.address(host, port).is_ok()
     if verb.eq("serve") && listens {
+      var served = move site
+      if env.get_or("YARROW_SECURE_COOKIES", "").eq("1") { served.require_secure_cookies() }
       print("listening on http://{host}:{port}")
-      return serve_at(move site, host, port)
+      return serve_at(move served, host, port)
+    }
+    if verb.eq("deploy") && args.len() >= 3 {
+      var public = 8000
+      if args.len() == 4 && !args.at(3).parse_int(public) { print("not a port: {args.at(3)}"); return 2 }
+      let program = match env.current_exe() {
+        Ok(found) => { move found }
+        Err(problem) => { print(problem.message); return 1 }
+      }
+      match deploy.write(args.at(1), program, args.at(2), public, site.largest) {
+        Ok(files) => {
+          for i in 0..files.len() { print(files.at(i)) }
+          return 0
+        }
+        Err(problem) => { print(problem); return 1 }
+      }
     }
     if verb.eq("dev") && listens { return devserver.run(port, host) }
     // what `dev` starts: not for people
@@ -1831,7 +1857,7 @@ pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
       }
     }
   }
-  print("usage: serve PORT [ADDRESS] | dev PORT [ADDRESS] | export DIRECTORY")
+  print("usage: serve PORT [ADDRESS] | dev PORT [ADDRESS] | export DIRECTORY | deploy DIRECTORY DOMAIN [PORT]")
   return 2
 }
 

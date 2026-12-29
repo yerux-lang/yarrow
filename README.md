@@ -347,7 +347,7 @@ an empty value removes the entry. The visitor can read and change them: check wh
 under its path (and the missing page as `404.html`), without script and with forms that send nowhere: use it for pages that
 are only read.
 `yarrow.command(app, arguments)` serves (`serve PORT [ADDRESS]`), develops (`dev PORT [ADDRESS]`) or exports
-(`export DIRECTORY`).
+(`export DIRECTORY`) or writes the files of a deployment (`deploy DIRECTORY DOMAIN [PORT]`, see Deploying).
 
 ## The command line and reloading
 
@@ -373,6 +373,25 @@ yerux run -- dev 8000             # in the directory of yerux.toml
 does not build is reported and the last build goes on serving. The state in memory starts again with each restart,
 unless `resume_session` brings it back. Stopping `dev` stops its server. It runs on Linux, and the sources of
 path dependencies are not watched.
+
+## Deploying
+
+A built site writes what a Linux server with systemd needs to run it:
+
+```sh
+yerux build --release src/main.yx -o my-site
+./my-site deploy out example.org 8000     # out/: the program, my-site.service, Caddyfile, nginx.conf, install.sh, push.sh
+./out/push.sh admin@example.org           # copies it there over ssh and runs install.sh with sudo
+```
+
+`install.sh` puts the program in `/opt/my-site`, runs it as a system service with a user of its own, on
+127.0.0.1 only, and checks `GET /_yarrow/health`; if the new version does not answer, the one before comes back.
+The first time, it makes `/etc/my-site/env` with `YARROW_SESSION_KEY` (read it with `env.get` and pass it to
+`yarrow.app`) and `YARROW_SECURE_COOKIES=1`, which `yarrow.command` applies. What the site writes by relative
+paths stays in `/var/lib/my-site`. You bring the proxy with TLS (`Caddyfile`, or `nginx.conf` and certbot) and the
+DNS name. An update restarts the server: state in memory starts again, unless `resume_session` brings it back. The
+program is copied as it is, so build it for the server's processor; one that uses `yarrow.sqlitestore` needs
+`libsqlite3.so.0` there.
 
 ## Examples
 
@@ -410,7 +429,7 @@ path dependencies are not watched.
 | `App.api(method, path, handler)` | a route of your own |
 | `App.before(guard)`, `App.after(finish)` | middleware |
 | `App.use_task_workers(n)`, `App.limit_task_steps(n)` | limits of jobs (2, 10000) |
-| `yarrow.run_tasks(app)`, `yarrow.export(app, dir)`, `yarrow.command(app, args)` | jobs without `serve`, static copy, command line |
+| `yarrow.run_tasks(app)`, `yarrow.export(app, dir)`, `yarrow.deploy.write(..)`, `yarrow.command(app, args)` | jobs without `serve`, static copy, command line |
 | `State.announce(page, event)` | optional: a line for everyone on a live page |
 | `App.use_styles(css)` | your style rules, after the built-in ones |
 | `App.hub()`, `Hub.publish(path, line)` | announce from outside an event, from any thread |
@@ -442,7 +461,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 | Overlay | disclosure, tabs, modal, drawer, menu, tooltip, toast, focus trapping | popover anchored to any element |
 | Styling | classes and inline style per node, built-in sheet, light/dark/auto themes with an accent, a theme per region, your own style rules | style sheets served as files, Tailwind |
 | Backend | session cookie, event tokens, CSP, sign-in with session renewal and password hashing, session store in a `std.sql` table with expiry and sweep, declarative models with CRUD, versioned migrations, transactions (`yarrow.store`, `yarrow.models`), state bound to the cookie session through `resume_session`, `save_session` and `end_session`, routes of your own, middleware | relations and querysets, roles, OAuth |
-| Tooling | in-process test browser, script tests, static copy, `serve`, `dev` (rebuild, restart and browser reload) and `export` command line, project scaffolding (`yerux new NAME --yarrow`) | hot reload that keeps the state, deploy, wrapping JavaScript libraries |
+| Tooling | in-process test browser, script tests, static copy, `serve`, `dev` (rebuild, restart and browser reload) and `export` command line, project scaffolding (`yerux new NAME --yarrow`), `deploy` to a server of your own (systemd, proxy files, rollback) | hot reload that keeps the state, hosting, wrapping JavaScript libraries |
 | Examples | hola, tareas, sala, panel, chat, gallery, kanban, studio, accounts, directory, helpdesk, libreta (models, migrations and sessions on a database) | |
 
 ## Limits

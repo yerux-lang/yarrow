@@ -1,3 +1,4 @@
+deploy: fn write(directory: view String, program: view String, domain: view String, port: Int, largest: Int) -> Result<List<String>, String>
 forms: Field.fn rule(self, rule: Rule) -> Field
 forms: Form.fn add(mut self, field: Field)
 forms: Form.fn error(view self, name: view String) -> String
