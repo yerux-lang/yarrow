@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.4.0
+
 - `yarrow.command` has `deploy DIRECTORY DOMAIN [PORT]`: the program, a systemd unit, the configuration of Caddy
   and nginx, an installer that goes back to the version before when the new one does not answer, and `push.sh` to
   take it to a server over ssh. Linux with systemd.
