@@ -137,6 +137,46 @@
     }
   }
 
+  // The `X-Yarrow-Do` header as a list of {kind, value}; a download carries the name to save it under.
+  function commands(header) {
+    const list = [];
+    for (const [kind, value] of new URLSearchParams(header)) {
+      if (kind === 'as') {
+        const last = list[list.length - 1];
+        if (last && last.kind === 'download') last.name = value;
+      } else list.push({ kind, value });
+    }
+    return list;
+  }
+
+  // Does what the server asked for (`State.effects`), with the parts of the browser in `env`.
+  function perform(list, env) {
+    const find = name => Array.from(env.root.querySelectorAll('[name],[id]'))
+      .find(item => item.getAttribute('name') === name || item.getAttribute('id') === name);
+    for (const { kind, value, name } of list) {
+      if (kind === 'focus' || kind === 'scroll') {
+        const item = find(value);
+        if (!item) continue;
+        if (kind === 'focus') item.focus();
+        else item.scrollIntoView({ block: 'nearest' });
+      } else if (kind === 'copy') {
+        // a browser that refuses says so in the status line
+        if (!env.clipboard) env.fail('Could not copy.');
+        else env.clipboard.writeText(value).catch(() => env.fail('Could not copy.'));
+      } else if (kind === 'download') {
+        if (value.startsWith('/') && !value.startsWith('//')) env.download(value, name || '');
+      } else if (kind === 'title') env.title(value);
+    }
+  }
+
+  // Whether an event of `item` may be sent: not while `once` holds it, and only if the visitor confirms.
+  function mayAct(item, busy, ask) {
+    if (!item || !item.getAttribute) return true;
+    if (busy.has(item)) return false;
+    const question = item.getAttribute('data-rx-confirm');
+    return question === null || ask(question);
+  }
+
   // Under `dev`: asks which build is serving, and reloads the page when it is another one. While the server is
   // restarted nothing answers, and it goes on asking.
   function watchBuild(build, ask, reload, later) {
@@ -147,7 +187,7 @@
   }
 
   if (typeof document === 'undefined') {
-    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore, watchBuild };
+    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
@@ -162,7 +202,7 @@
   }
 
   let source = null;
-  let shown = location.pathname;
+  let shown = location.pathname + location.search;
 
   function listen() {
     if (source) source.close();
@@ -246,7 +286,7 @@
         const at = response.redirected ? new URL(response.url).pathname : href;
         if (push) history.pushState(null, '', at);
         else if (at !== href) history.replaceState(null, '', at);
-        shown = location.pathname;
+        shown = location.pathname + location.search;
         document.title = page.title;
         status.textContent = '';
         root.dataset.rxToken = next.dataset.rxToken;
@@ -281,10 +321,29 @@
       (next, wait) => setTimeout(next, wait));
   }
   window.addEventListener('popstate', () => {
-    if (location.pathname !== shown) visit(location.pathname + location.search, false);
+    if (location.pathname + location.search !== shown) visit(location.pathname + location.search, false);
   });
 
-  function send(kind, action, value, form, extra) {
+  // elements marked `once` whose event is on its way
+  const busy = new Set();
+  const env = {
+    root,
+    get clipboard() { return navigator.clipboard; },
+    fail: message => { status.textContent = message; },
+    download(path, name) {
+      const link = document.createElement('a');
+      link.href = path;
+      link.download = name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    },
+    title: value => { document.title = value; }
+  };
+
+  function send(kind, action, value, form, extra, source_item) {
+    const held = source_item && source_item.hasAttribute('data-rx-once') ? source_item : null;
+    if (held) busy.add(held);
     // a form with a file chooser goes as multipart, any other one urlencoded
     const files = form && form.querySelector('input[type=file]');
     const fields = files ? new FormData(form) : form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
@@ -296,7 +355,7 @@
     const path = location.pathname + location.search;
     pending = pending.then(async () => {
       // the visitor left the page the event came from
-      if (path !== location.pathname + location.search) return;
+      if (path !== location.pathname + location.search) { busy.delete(held); return; }
       root.setAttribute('aria-busy', 'true');
       status.textContent = '';
       try {
@@ -313,12 +372,19 @@
           try { keepStore(store, window.localStorage); } catch (_) {}
         }
         const next = response.headers.get('X-Yarrow-Location');
-        if (next) visit(next, true);
-        else swap(await response.text(), kind);
+        const asked = commands(response.headers.get('X-Yarrow-Do') || '');
+        if (next) {
+          visit(next, true);
+          pending = pending.then(() => perform(asked, env));
+        } else {
+          swap(await response.text(), kind);
+          perform(asked, env);
+        }
       } catch (_) {
         status.textContent = 'Could not send the event.';
       } finally {
         root.removeAttribute('aria-busy');
+        busy.delete(held);
       }
     });
   }
@@ -336,7 +402,9 @@
       return;
     }
     const item = event.target.closest('[data-rx-click]');
-    if (item) send('click', item.dataset.rxClick, item.dataset.rxValue, null);
+    if (!item) return;
+    if (!mayAct(item, busy, text => window.confirm(text))) { event.preventDefault(); return; }
+    send('click', item.dataset.rxClick, item.dataset.rxValue, null, null, item);
   });
   root.addEventListener('change', event => {
     const item = event.target;
@@ -388,8 +456,9 @@
     const form = event.target;
     if (!form.hasAttribute('data-rx-submit')) return;
     event.preventDefault();
+    if (!mayAct(form, busy, text => window.confirm(text))) return;
     forget();
-    send('submit', form.dataset.rxSubmit, '', form);
+    send('submit', form.dataset.rxSubmit, '', form, null, form);
   });
   recall();
 })();

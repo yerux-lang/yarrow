@@ -141,6 +141,15 @@ pub trait State {
   /// Where to take the visitor after a committed event, as after signing in: a path of this application.
   fn redirect(view self, page: view String, event: view Event) -> Option<String> { return None }
 
+  /// The query string of a page being opened (`?page=2&q=lem`), decoded, before `load`; of a name given twice,
+  /// the first. It is called with no parameters too, so that the state can go back to what it shows without one.
+  /// What it holds comes from whoever wrote the address: check it. Ok(false) keeps the state as it was.
+  fn query(mut self, page: view String, query: view Params) -> Result<Bool, String> { return Ok(false) }
+
+  /// What the browser is asked to do after it has shown the answer to `event` (move the focus, copy a text,
+  /// download a file). Called once for an event the state took.
+  fn effects(view self, page: view String, event: view Event) -> List<Effect> { return List<Effect>.new() }
+
   /// Called when a page is opened, with the path asked for, on a copy of the state and outside yarrow's locks: read
   /// from shared storage what the page shows. Ok(true) keeps the changed copy; Ok(false), the default, drops it;
   /// Err answers 422. It runs before the guard, and not again for the pushes of a live page.
@@ -203,6 +212,22 @@ pub trait State {
   /// Ok(true) keeps the changed state.
   fn restore_local(mut self, page: view String, stored: view Params) -> Result<Bool, String> { return Ok(false) }
 }
+
+/// Something `State.effects` asks of the browser.
+pub enum Effect {
+  /// move the keyboard to the control with this `name` or `id`
+  Focus(String),
+  /// bring the element with this `name` or `id` into view
+  ScrollTo(String),
+  /// put a text in the clipboard; browsers allow it just after a click or a key, and may refuse otherwise
+  Copy(String),
+  /// download a file of this site (a path, as one of `App.api`) under a name
+  Download(String, String),
+  /// change the title of the tab
+  Title(String),
+}
+
+const MAX_EFFECTS: Int = 4096
 
 /// What a step of `State.work` hands to `State.progress`.
 pub fn report(action: view String, value: view String) -> Event {
@@ -422,6 +447,10 @@ pub struct App<S> {
   task_steps: Int,
   /// the build a server started by `dev` is; "" otherwise
   dev: String,
+  /// what `assets` serves: (prefix, folder)
+  folders: List<(String, String)>,
+  icon: String,
+  lang: String,
 }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
@@ -447,6 +476,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
+    folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
   })
 }
 
@@ -482,6 +512,41 @@ impl < S > App<S> {
 
   /// Your own style rules, put in every page after the built-in ones, so they win. They are code: never put in
   /// them anything a visitor wrote. False, and nothing changes, if they would close the style element.
+  /// Serves the files of `folder` under `prefix` ("/assets"): images, fonts, a favicon. They are sent with their
+  /// type and an `ETag`, never a name that starts with a dot or a way out of the folder, and pages may then show
+  /// images and fonts of this site. `before` guards apply to them. `export` does not copy the folder.
+  fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String> {
+    if !local(prefix) || prefix.len() < 2 || prefix.ends_with("/") || !valid_pattern(prefix) || prefix.contains(":") || prefix.contains("*") {
+      return Err("invalid prefix for assets: {prefix}")
+    }
+    if folder.is_empty() { return Err("no folder for {prefix}") }
+    for i in 0..self.routes.entries.len() {
+      if self.routes.entries.at(i).path.starts_with("{prefix}/") || self.routes.entries.at(i).path.eq(prefix) {
+        return Err("there is a page at {self.routes.entries.at(i).path}")
+      }
+    }
+    self.folders.push((prefix.clone(), folder.clone()))
+    return Ok(true)
+  }
+
+  /// The icon of the tab: a path of this site, usually a file of `assets`. False for anything else.
+  fn favicon(mut self, path: view String) -> Bool {
+    if !local(path) { return false }
+    self.icon = path.clone()
+    return true
+  }
+
+  /// The language of the pages ("es", "pt-BR"), in `<html lang>`; "en" unless said. False for what is not one.
+  fn language(mut self, code: view String) -> Bool {
+    if code.len() < 2 || code.len() > 35 { return false }
+    for i in 0..code.len() {
+      let b = code.byte(i)
+      if !(b == 45 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return false }
+    }
+    self.lang = code.clone()
+    return true
+  }
+
   fn use_styles(mut self, css: view String) -> Bool {
     if css.to_lower().contains("</style") { return false }
     self.styles = css.clone()
@@ -1042,14 +1107,30 @@ fn set_local<S: State>(answer: mut server.Response, state: view S) {
   if !out.is_empty() { server.add_header(answer, "X-Yarrow-Store", out) }
 }
 
+// what the Content-Security-Policy adds for the images, fonts and media the application allows
+fn sources<S>(app: view App<S>) -> String {
+  if app.folders.is_empty() { return app.images.clone() }
+  let remote = if app.images.is_empty() { "" } else { " https:" }
+  return "; img-src 'self'{remote}; font-src 'self'; media-src 'self'"
+}
+
+fn head_of<S>(app: view App<S>, shown: String) -> String {
+  var out = move shown
+  if !app.lang.eq("en") { out = out.replace("<html lang=\"en\">", "<html lang=\"{app.lang}\">") }
+  if !app.icon.is_empty() {
+    out = out.replace("</title>", "</title><link rel=\"icon\" href=\"{strings.escape_html(app.icon)}\">")
+  }
+  return move out
+}
+
 fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
   let nonce = match fresh() {
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
   let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev)
-  var answer = server.response(200, "text/html; charset=utf-8", html)
-  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{app.images}")
+  var answer = server.response(200, "text/html; charset=utf-8", head_of(app, move html))
+  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{sources(app)}")
   if new_cookie { set_cookie(app, answer, id) }
   return move answer
 }
@@ -1069,9 +1150,16 @@ fn visit<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String
 }
 
 // `load` for the page being opened: the state to show, kept in the session unless an event got there first
-fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version: Int, path: view String) -> Result<S, String> {
+fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version: Int, path: view String, asked: view Params) -> Result<S, String> {
   var copy = state.clone()
-  if !copy.load(path)? { return Ok(move state) }
+  var changed = copy.query(path, asked)?
+  if !changed { copy = state.clone() }
+  var candidate = copy.clone()
+  if candidate.load(path)? {
+    copy = move candidate
+    changed = true
+  }
+  if !changed { return Ok(move state) }
   app.states.with(|states| {
     let at = states.find(id)
     if at >= 0 && states.vals.at(at).version == version {
@@ -1082,7 +1170,26 @@ fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version
   return Ok(move copy)
 }
 
+fn query_of(req: view server.Request) -> Option<Params> {
+  var out = Params { names: List<String>.new(), values: List<String>.new() }
+  if req.query.is_empty() { return Some(move out) }
+  let pairs = match server.query_pairs(req) {
+    Ok(value) => { move value }
+    Err(_) => { return None }
+  }
+  if pairs.len() > MAX_FIELDS { return None }
+  for i in 0..pairs.len() {
+    out.names.push(pairs.at(i).0.clone())
+    out.values.push(pairs.at(i).1.clone())
+  }
+  return Some(move out)
+}
+
 fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
+  let asked = match query_of(req) {
+    Some(value) => { move value }
+    None => { return server.text(400, "bad query string") }
+  }
   match cookie(app, req) {
     Some(id) => {
       let known = match found(app, id) {
@@ -1094,7 +1201,7 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
       }
       match known {
         Some(held) => {
-          match opened(app, id, held.state.clone(), held.version, req.path) {
+          match opened(app, id, held.state.clone(), held.version, req.path, asked) {
             Ok(state) => {
               var answer = visit(app, page, id, state, false, req.path)
               set_vars(app, answer, state, Some(jar(app, state, req)))
@@ -1125,7 +1232,7 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     }
   }
   if !register(app, id, initial, false) { return server.text(503, "session service unavailable") }
-  match opened(app, id, move initial, 0, req.path) {
+  match opened(app, id, move initial, 0, req.path, asked) {
     Ok(state) => {
       var answer = visit(app, page, id, state, true, req.path)
       set_vars(app, answer, state, Some(move had))
@@ -1245,6 +1352,28 @@ fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view Stri
 }
 
 // what the browser gets after an accepted event: the page again or the way to another, and a new session when asked
+// the effects as the script reads them; None when they are too long for a header
+fn commands(effects: view List<Effect>) -> Option<String> {
+  var out = String.new()
+  for i in 0..effects.len() {
+    // a download from another site is left out whole
+    match effects.at(i) {
+      Download(path, _) => { if !local(path) { continue } }
+      _ => {}
+    }
+    if !out.is_empty() { out.push_str("&") }
+    match effects.at(i) {
+      Focus(name) => { out.push_str("focus={encoded(name)}") }
+      ScrollTo(name) => { out.push_str("scroll={encoded(name)}") }
+      Copy(text) => { out.push_str("copy={encoded(text)}") }
+      Download(path, name) => { out.push_str("download={encoded(path)}&as={encoded(name)}") }
+      Title(text) => { out.push_str("title={encoded(text)}") }
+    }
+  }
+  if out.len() > MAX_EFFECTS { return None }
+  return Some(move out)
+}
+
 fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, committed: Bool, next_session: view Option<String>, path: view String, event: view Event) -> server.Response {
   var to: Option<String> = None
   if committed { to = state.redirect(path, event) }
@@ -1255,6 +1384,12 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
   }
   set_vars(app, answer, state, None)
   set_local(answer, state)
+  if committed {
+    match commands(state.effects(path, event)) {
+      Some(list) => { if !list.is_empty() { server.add_header(answer, "X-Yarrow-Do", list) } }
+      None => { print("yarrow: the effects of {path} are over {MAX_EFFECTS} bytes and were not sent") }
+    }
+  }
   match next_session {
     Some(session) => {
       server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
@@ -1662,6 +1797,14 @@ fn route<S: Clone + State>(app: view App<S>, req: view server.Request) -> server
     Some(answer) => { return move answer }
     None => {}
   }
+  for i in 0..app.folders.len() {
+    let prefix = "{app.folders.at(i).0}/"
+    if !req.path.starts_with(prefix) { continue }
+    var answer = server.static_file(req, app.folders.at(i).1, req.path.slice(prefix.len(), req.path.len()))
+    // kept by the browser, which asks each time whether it changed
+    server.add_header(answer, "Cache-Control", "no-cache")
+    return move answer
+  }
   let index = app.routes.find(req.path)
   if index < 0 { return lost_page(app, req) }
   let page = app.routes.entries.at(index)
@@ -1790,9 +1933,9 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   var loaded = state.clone()
   if loaded.load(path)? { state = move loaded }
   // without the script there is nothing to run, and a form must not put what was typed in an address
-  let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'{app.images}\">"
+  let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'{sources(app)}\">"
   let shown = document(page.title, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "")
-  let html = shown.replace("<meta charset=\"utf-8\">", policy)
+  let html = head_of(app, shown.replace("<meta charset=\"utf-8\">", policy))
   match fs.create_dir_all(folder) {
     Ok(_) => {}
     Err(problem) => { return Err("cannot make {folder}: {problem.message}") }

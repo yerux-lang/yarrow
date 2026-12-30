@@ -147,12 +147,15 @@ testing: fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarro
 testing: struct Browser
 ui: Kind = TextNode, Div, Paragraph, Heading, Button, Input, Password, Select, Option, Form, Stack, Items, Item, Label, Link, Element
 ui: Node.fn append(mut self, child: Node)
+ui: Node.fn confirm(mut self, message: view String)
+ui: Node.fn debounce(mut self, milliseconds: Int)
 ui: Node.fn keyed(mut self, key: view String)
 ui: Node.fn live(mut self)
 ui: Node.fn on_blur(mut self, action: view String)
 ui: Node.fn on_change(mut self, action: view String)
 ui: Node.fn on_escape(mut self, action: view String)
 ui: Node.fn on_key(mut self, key: view String, action: view String)
+ui: Node.fn once(mut self)
 ui: Node.fn set(mut self, name: view String, value: view String)
 ui: Node.fn styled(mut self, settings: Props)
 ui: enum Kind
@@ -213,8 +216,11 @@ widgets: fn tooltip(content: ui.Node, text: view String) -> ui.Node
 yarrow: App.fn after(mut self, finish: shared fn(view server.Request, mut server.Response))
 yarrow: App.fn allow_images(mut self)
 yarrow: App.fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) -> Result<Bool, String>
+yarrow: App.fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String>
 yarrow: App.fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>)
+yarrow: App.fn favicon(mut self, path: view String) -> Bool
 yarrow: App.fn hub(view self) -> Hub
+yarrow: App.fn language(mut self, code: view String) -> Bool
 yarrow: App.fn limit_sessions(mut self, count: Int)
 yarrow: App.fn limit_streams(mut self, count: Int)
 yarrow: App.fn limit_task_steps(mut self, count: Int)
@@ -227,6 +233,11 @@ yarrow: App.fn use_theme(mut self, mode: view String, accent: view String) -> Bo
 yarrow: App.fn use_websocket(mut self)
 yarrow: Component.fn handle(mut self, event: view Event) -> Result<Bool, String>
 yarrow: Component.fn render(view self) -> ui.Node
+yarrow: Effect.Copy(String)
+yarrow: Effect.Download(String, String)
+yarrow: Effect.Focus(String)
+yarrow: Effect.ScrollTo(String)
+yarrow: Effect.Title(String)
 yarrow: Event.fn field(view self, name: view String) -> Option<String>
 yarrow: Event.fn within(view self, key: view String) -> Option<Event>
 yarrow: Hub.fn publish(view self, path: view String, line: view String)
@@ -241,11 +252,13 @@ yarrow: Params.fn get(view self, name: view String) -> String
 yarrow: State.fn announce(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn committed(view self, page: view String, event: view Event)
 yarrow: State.fn cookie_vars(view self) -> List<(String, String)>
+yarrow: State.fn effects(view self, page: view String, event: view Event) -> List<Effect>
 yarrow: State.fn end_session(view self, sid: view String) -> Result<Bool, String>
 yarrow: State.fn load(mut self, page: view String) -> Result<Bool, String>
 yarrow: State.fn local_vars(view self) -> List<(String, String)>
 yarrow: State.fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn progress(mut self, page: view String, event: view Event) -> Result<Bool, String>
+yarrow: State.fn query(mut self, page: view String, query: view Params) -> Result<Bool, String>
 yarrow: State.fn redirect(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn renew(view self, page: view String, event: view Event) -> Bool
 yarrow: State.fn restore_cookies(mut self, jar: view Params) -> Result<Bool, String>
@@ -260,6 +273,7 @@ yarrow: State.fn work(view self, page: view String, job: view String, step: Int)
 yarrow: Upload.fn accepts(view self, kinds: view List<String>, largest: Int) -> Bool
 yarrow: Upload.fn kind(view self) -> String
 yarrow: Upload.fn safe_name(view self) -> String
+yarrow: enum Effect
 yarrow: fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String>
 yarrow: fn app_from<S>(routes: Pages<S>, seed: S, secret: view String) -> Result<App<S>, String>
 yarrow: fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int

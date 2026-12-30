@@ -334,6 +334,22 @@ site is refused; authorize everything else yourself (`server.bearer_token`), do 
 escape what you put in a page. `before` sees every request, live connections included, and may answer in its place;
 `after` sees every answer that is not a stream or a socket. A refused event stream carries only the status and body.
 
+## Query strings, the browser and files
+
+`State.query(page, query)` gets `?page=2&q=lem` before `load`, also with nothing in it, so that the state can go back
+to its first page. Anyone can write an address: check what it says.
+
+After an event, `State.effects` may return `yarrow.Effect.Focus(name)`, `ScrollTo(name)`, `Copy(text)`,
+`Download(path, name)` or `Title(text)`. The path of a download is one of this site, as an `App.api` route. Browsers
+allow `Copy` shortly after a click or a key, and may refuse otherwise.
+
+On a node: `confirm("Delete?")` asks before sending, `once()` ignores a second click while the first is on its way
+and `debounce(800)` sets the pause of a field checked while typed. None of them replaces a check on the server.
+
+`app.assets("/assets", "assets")` serves that folder (not names starting with a dot, nor anything outside it) and lets
+pages show its images and fonts; `app.favicon("/assets/icon.png")` and `app.language("es")` set the head of the pages.
+`export` does not copy the folder.
+
 ## What the browser keeps
 
 `State.cookie_vars` gives cookies to write and `restore_cookies` receives them back; `local_vars` and

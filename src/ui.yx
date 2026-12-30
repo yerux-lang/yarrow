@@ -138,6 +138,20 @@ impl Node {
   /// Leaving this input sends `action` as a click, with its value as the event value.
   fn on_blur(mut self, action: view String) { self.attributes.push((String.from("data-rx-on-blur"), action.clone())) }
 
+  /// As `live`, with your own pause in milliseconds (100 to 60000): a search that asks a database can wait longer.
+  fn debounce(mut self, milliseconds: Int) {
+    let pause = if milliseconds < 100 { 100 } else if milliseconds > 60000 { 60000 } else { milliseconds }
+    self.attributes.push((String.from("data-rx-debounce"), "{pause}"))
+  }
+
+  /// The browser asks `message` before this button or form sends its event, and sends nothing on "cancel". A guard
+  /// against slips only: the server must still check who may do it.
+  fn confirm(mut self, message: view String) { self.attributes.push((String.from("data-rx-confirm"), message.clone())) }
+
+  /// A second click or submit is ignored while the first is still on its way: for what must not be done twice by
+  /// an impatient visitor, as a payment button. The server must still refuse a repeated order.
+  fn once(mut self) { self.attributes.push((String.from("data-rx-once"), String.from("1"))) }
+
   /// Check an input while it is typed in: its change event is also sent after a pause of 300 ms.
   fn live(mut self) { self.attributes.push((String.from("data-rx-debounce"), String.from("300"))) }
 

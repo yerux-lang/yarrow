@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `State.query` receives the query string of a page before `load`; going back between two queries of one path now
+  loads it again.
+- `State.effects` asks the browser to move the focus, scroll, copy a text, download a file or change the title.
+- `Node.confirm`, `Node.once` and `Node.debounce`.
+- `App.assets` serves a folder of images, fonts and files; `App.favicon` and `App.language`.
+
 ## 1.5.0
 
 - The `install.sh` of `deploy` no longer leaves the site down after several installs in a row (systemd refused the

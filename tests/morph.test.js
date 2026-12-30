@@ -168,6 +168,42 @@ console.log('morph: 1024 seeded sibling trees');
   assert.strictEqual(map.get('other'), 'x');
 }
 console.log('storage: localStorage entries kept and handed back');
+{
+  const { commands, perform, mayAct } = require('../src/client.js');
+  const list = commands('focus=email&copy=a%20%26b&download=%2Fapi%2Fr.csv&as=report.csv&title=Done&scroll=end');
+  assert.deepStrictEqual(list, [{ kind: 'focus', value: 'email' }, { kind: 'copy', value: 'a &b' },
+    { kind: 'download', value: '/api/r.csv', name: 'report.csv' }, { kind: 'title', value: 'Done' },
+    { kind: 'scroll', value: 'end' }]);
+  assert.deepStrictEqual(commands(''), []);
+  const done = [];
+  const item = (attributes) => ({
+    getAttribute: name => (name in attributes ? attributes[name] : null),
+    focus: () => done.push('focus'),
+    scrollIntoView: () => done.push('scroll')
+  });
+  const items = [item({ name: 'email' }), item({ id: 'end' })];
+  const env = {
+    root: { querySelectorAll: () => items },
+    clipboard: { writeText: text => { done.push('copy ' + text); return Promise.resolve(); } },
+    fail: message => done.push(message),
+    download: (path, name) => done.push('download ' + path + ' ' + name),
+    title: value => done.push('title ' + value)
+  };
+  perform(list.concat([{ kind: 'download', value: '//other.example/x' }, { kind: 'focus', value: 'gone' }]), env);
+  assert.deepStrictEqual(done, ['focus', 'copy a &b', 'download /api/r.csv report.csv', 'title Done', 'scroll']);
+  done.length = 0;
+  perform([{ kind: 'copy', value: 'x' }], { ...env, clipboard: undefined });
+  assert.deepStrictEqual(done, ['Could not copy.']);
+
+  const button = item({ 'data-rx-confirm': 'Delete?' });
+  const asked = [];
+  assert.strictEqual(mayAct(button, new Set(), text => { asked.push(text); return false; }), false);
+  assert.strictEqual(mayAct(button, new Set(), () => true), true);
+  assert.strictEqual(mayAct(button, new Set([button]), () => true), false, 'held by `once`');
+  assert.strictEqual(mayAct(item({}), new Set(), () => { throw new Error('not asked'); }), true);
+  assert.deepStrictEqual(asked, ['Delete?']);
+}
+console.log('effects: what the server asks of the browser, confirmation and once');
 (async () => {
   const { watchBuild } = require('../src/client.js');
   // the same build, a server that is down, an error page and then another build
