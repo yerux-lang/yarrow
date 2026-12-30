@@ -8,6 +8,8 @@
   panics inside `let x = match ..` and `let x = if ..`.
 - Fixed: after a panic in `save_session`, `resume_session` or `end_session` the next save waited for ever.
 - Fixed: a panic while drawing a live page kept one of the streams of `limit_streams` for good.
+- While an event runs, another event of the same session answers 409 without running anything, and page loads and
+  jobs do not write the session under it: `update` is not run for an answer that is then thrown away.
 - After these, a panic ends only the request it happened in: its connection closes without an answer.
 
 ## 1.6.0

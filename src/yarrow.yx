@@ -450,6 +450,8 @@ pub struct App<S> {
   sockets: Bool,
   /// held while a session is saved, ended or resumed, so that an ended one does not come back
   saving: Shared<Atomic<Bool>>,
+  /// the sessions claimed: true by an event until it is committed or dropped, false by another change being written
+  claims: Shared<Locked<Map<String, Bool>>>,
   apis: List<Endpoint>,
   guards: List<shared fn(view server.Request) -> Option<server.Response>>,
   finishers: List<shared fn(view server.Request, mut server.Response)>,
@@ -486,6 +488,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     finishers: List<shared fn(view server.Request, mut server.Response)>.new(), jobs: Locked.new(List<Job>.new()),
     task_workers: 2, task_steps: 10000, dev: String.new(),
     sockets: false, saving: Shared.new(Atomic<Bool>.new(false)),
+    claims: Shared.new(Locked.new(Map<String, Bool>.new())),
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     secure_cookies: false,
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
@@ -778,6 +781,47 @@ impl Drop for StreamSlot {
 fn take_turn<S>(app: view App<S>) -> SaveTurn {
   while !app.saving.get().compare_swap(false, true) { time.sleep(time.millis(1)) }
   return SaveTurn { taken: app.saving.clone() }
+}
+
+// A claim on a session. While an event holds one, no other event of it runs and nothing else is written to it, so what
+// `update` did outside is not thrown away. Given back by `drop`, also after a panic.
+struct Claim { claims: Shared<Locked<Map<String, Bool>>>, id: String, mine: Bool }
+
+impl Drop for Claim {
+  fn drop(mut self) {
+    if !self.mine { return }
+    self.claims.get().with(|claims| { let _ = claims.remove(self.id) })
+  }
+}
+
+// Waits while something else is being written. When an event holds the session, gives a claim that is not `mine`.
+fn claim<S>(app: view App<S>, id: view String, event: Bool) -> Claim {
+  while true {
+    var got = false
+    var busy = false
+    app.claims.get().with(|claims| {
+      let at = claims.find(id)
+      if at < 0 {
+        claims.insert(id.clone(), event)
+        got = true
+      } else {
+        busy = claims.vals.at(at)
+      }
+    })
+    if got || busy { return Claim { claims: app.claims.clone(), id: id.clone(), mine: got } }
+    time.sleep(time.millis(1))
+  }
+  return Claim { claims: app.claims.clone(), id: id.clone(), mine: false }
+}
+
+// waits for the event of the session that is running, if any
+fn settle<S>(app: view App<S>, id: view String) {
+  while app.claims.get().with(|claims| {
+    let at = claims.find(id)
+    return at >= 0 && claims.vals.at(at)
+  }) {
+    time.sleep(time.millis(1))
+  }
 }
 
 // writes the session through `save_session`, ending `old` first when the identifier changed
@@ -1233,9 +1277,10 @@ fn met<S: Clone + State>(app: view App<S>, id: view String, state: S, version: I
   var copy = state.clone()
   if !copy.visited(req.path, req)? { return Ok(Held<S> { state: move state, version: version }) }
   var kept = version
+  let writing = claim(app, id, false)
   app.states.with(|states| {
     let at = states.find(id)
-    if at >= 0 && states.vals.at(at).version == version {
+    if writing.mine && at >= 0 && states.vals.at(at).version == version {
       states.vals[at].state = copy.clone()
       states.vals[at].version = version + 1
       kept = version + 1
@@ -1255,9 +1300,10 @@ fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version
     changed = true
   }
   if !changed { return Ok(move state) }
+  let writing = claim(app, id, false)
   app.states.with(|states| {
     let at = states.find(id)
-    if at >= 0 && states.vals.at(at).version == version {
+    if writing.mine && at >= 0 && states.vals.at(at).version == version {
       states.vals[at].state = copy.clone()
       states.vals[at].version = version + 1
     }
@@ -1372,13 +1418,7 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     None => {}
   }
   if data.event.kind.eq("restore") { return restore(app, page, id, req.path, data.event) }
-  var copy = held.state.clone()
-  var prepared: Option<S> = None
-  match copy.prepare(req.path, data.event) {
-    Ok(used) => { if used { prepared = Some(move copy) } }
-    Err(problem) => { return server.text(422, problem) }
-  }
-  match change(app, id, req.path, data.event, data.files, prepared, held.version) {
+  match claimed_change(app, id, req.path, data.event, data.files, held.state, held.version) {
     Updated.Gone => { return server.text(401, "session expired") }
     Updated.Unavailable => { return server.text(503, "session service unavailable") }
     Updated.Stale => { return server.text(409, "the page changed meanwhile; try again") }
@@ -1407,6 +1447,27 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   }
 }
 
+// `prepare` and `change` with the session claimed. An event that finds another one running, or that looked at the state
+// before the last one was committed, is turned away without running anything.
+fn claimed_change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>, state: view S, seen: Int) -> Updated<S> {
+  let turn_claim = claim(app, id, true)
+  if !turn_claim.mine { return Updated<S>.Stale }
+  let looked = snapshot(app, id)
+  let now = match move looked {
+    Some(value) => { move value }
+    None => { return Updated<S>.Gone }
+  }
+  if now.version != seen { return Updated<S>.Stale }
+  var copy = state.clone()
+  var prepared: Option<S> = None
+  let asked = copy.prepare(page, event)
+  match move asked {
+    Ok(used) => { if used { prepared = Some(move copy) } }
+    Err(problem) => { return Updated<S>.Rejected(move problem) }
+  }
+  return change(app, id, page, event, files, prepared, seen)
+}
+
 // what `restore_local` is given: of the names of `local_vars`, those the page found
 fn found_stored<S: State>(state: view S, event: view Event) -> Params {
   let declared = writable(state.local_vars())
@@ -1430,6 +1491,7 @@ fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view Stri
   var committed = false
   // again when an event got there while `restore_local` ran, outside every lock
   while true {
+    settle(app, id)
     var held: Option<S> = None
     var version = 0
     var stored = false
@@ -1455,9 +1517,10 @@ fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view Stri
       Ok(value) => { value }
       Err(problem) => { return server.text(422, problem) }
     }
+    let writing = claim(app, id, false)
     app.states.with(|states| {
       let at = states.find(id)
-      if at >= 0 && !states.vals.at(at).stored && states.vals.at(at).version == version {
+      if writing.mine && at >= 0 && !states.vals.at(at).stored && states.vals.at(at).version == version {
         states.vals[at].stored = true
         if kept {
           states.vals[at].state = copy.clone()
@@ -1613,6 +1676,7 @@ fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
   var going = false
   // `progress` runs outside every lock, and again on the new state when an event got there meanwhile
   while true {
+    settle(app, job.sid)
     var latest: Option<S> = None
     var version = 0
     app.states.with(|states| {
@@ -1639,9 +1703,10 @@ fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
       break
     }
     var done = false
+    let writing = claim(app, job.sid, false)
     app.states.with(|states| {
       let at = states.find(job.sid)
-      if at >= 0 && states.vals.at(at).version == version {
+      if writing.mine && at >= 0 && states.vals.at(at).version == version {
         states.vals[at].state = copy.clone()
         states.vals[at].version = version + 1
         states.vals[at].reported = states.vals.at(at).reported + 1
