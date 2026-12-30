@@ -435,7 +435,7 @@ pub struct App<S> {
   feeds: Shared<Locked<Map<String,
   Feed>>>,
   /// open event streams, each of which holds a worker
-  streaming: Atomic<Int>,
+  streaming: Shared<Atomic<Int>>,
   max_streams: Int,
   stream_ms: Int,
   /// what `img-src` allows; nothing when empty
@@ -449,7 +449,7 @@ pub struct App<S> {
   /// whether live pages are pushed over a WebSocket rather than server-sent events
   sockets: Bool,
   /// held while a session is saved, ended or resumed, so that an ended one does not come back
-  saving: Atomic<Bool>,
+  saving: Shared<Atomic<Bool>>,
   apis: List<Endpoint>,
   guards: List<shared fn(view server.Request) -> Option<server.Response>>,
   finishers: List<shared fn(view server.Request, mut server.Response)>,
@@ -485,12 +485,12 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     apis: List<Endpoint>.new(), guards: List<shared fn(view server.Request) -> Option<server.Response>>.new(),
     finishers: List<shared fn(view server.Request, mut server.Response)>.new(), jobs: Locked.new(List<Job>.new()),
     task_workers: 2, task_steps: 10000, dev: String.new(),
-    sockets: false, saving: Atomic<Bool>.new(false),
+    sockets: false, saving: Shared.new(Atomic<Bool>.new(false)),
     routes: move routes, start: move start, states: Locked.new(Map<String, Session<S>>.new()),
     secure_cookies: false,
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
-    idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
+    idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Shared.new(Atomic<Int>.new(0)),
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
@@ -737,30 +737,52 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S, stored
   })
 }
 
+// The compiler in use crashes the process, instead of ending the thread, when a panic happens while `let x = match ..`
+// or `let x = if ..` is being worked out. So on the way to anything the application wrote, a function returns from
+// each arm, or the result of a call is matched afterwards.
+
+// the state of a new visitor
+fn begin<S: Clone>(app: view App<S>) -> S {
+  match app.start {
+    Made(init) => { return init() }
+    Copied(seed) => { return seed.clone() }
+  }
+}
+
 // The session `id` as memory has it, else as `resume_session` brings it back.
 fn found<S: Clone + State>(app: view App<S>, id: view String) -> Result<Option<Held<S>>, String> {
   let known = snapshot(app, id)
   if known.is_some() { return Ok(move known) }
-  var state = match app.start {
-    Made(init) => { init() }
-    Copied(seed) => { seed.clone() }
-  }
-  take_turn(app)
-  defer app.saving.store(false)
+  var state = begin(app)
+  let turn_held = take_turn(app)
   // another request may have brought it back first: that one is kept
   if state.resume_session(id)? { let _ = register(app, id, state, true) }
   return Ok(snapshot(app, id))
 }
 
+// Given back by `drop`, which a panic in `save_session` or the like runs too; a `defer` it would skip.
+struct SaveTurn { taken: Shared<Atomic<Bool>> }
+
+impl Drop for SaveTurn {
+  fn drop(mut self) { self.taken.get().store(false) }
+}
+
+// one of the open streams, given back the same way
+struct StreamSlot { open: Shared<Atomic<Int>> }
+
+impl Drop for StreamSlot {
+  fn drop(mut self) { let before = self.open.get().add(-1) }
+}
+
 // one save, end or resume of a session at a time (a lock cannot be held while taking the one of the sessions)
-fn take_turn<S>(app: view App<S>) {
-  while !app.saving.compare_swap(false, true) { time.sleep(time.millis(1)) }
+fn take_turn<S>(app: view App<S>) -> SaveTurn {
+  while !app.saving.get().compare_swap(false, true) { time.sleep(time.millis(1)) }
+  return SaveTurn { taken: app.saving.clone() }
 }
 
 // writes the session through `save_session`, ending `old` first when the identifier changed
 fn persist<S: Clone + State>(app: view App<S>, state: view S, old: view String, next: view Option<String>) {
-  take_turn(app)
-  defer app.saving.store(false)
+  let turn_held = take_turn(app)
   var id = old.clone()
   match next {
     Some(fresh_id) => {
@@ -873,49 +895,64 @@ fn run_chain<S: State>(state: mut S, page: view String, event: view Event, first
 
 enum Updated<S> { Gone, Stale, Unavailable, Rejected(String), Value(S, Option<String>, Bool, Option<String>) }
 
-// `prepared` is the copy `prepare` worked on, taken at version `seen`
+// what the application makes of one event
+struct Turn { commit: Bool, renews: Bool, said: Option<String> }
+
+fn turn<S: State>(state: mut S, page: view String, event: view Event, files: view List<Upload>) -> Result<Turn, String> {
+  var first: Result<Bool, String> = Ok(false)
+  if files.len() > 0 { first = state.upload(page, event, files) } else { first = state.update(page, event) }
+  let commit = run_chain(state, page, event, move first)?
+  if !commit { return Ok(Turn { commit: false, renews: false, said: None }) }
+  let renews = state.renew(page, event)
+  return Ok(Turn { commit: true, renews: renews, said: state.announce(page, event) })
+}
+
+// `prepared` is the copy `prepare` worked on, taken at version `seen`. The application runs on a copy and outside every
+// lock: a lock held by a thread that panics stays poisoned, and with it every session.
 fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String, event: view Event, files: view List<Upload>, prepared: view Option<S>, seen: Int) -> Updated<S> {
+  let looked = snapshot(app, id)
+  let held = match move looked {
+    Some(value) => { move value }
+    None => { return Updated<S>.Gone }
+  }
+  if held.version != seen { return Updated<S>.Stale }
+  var candidate = held.state.clone()
+  match prepared {
+    Some(copy) => { candidate = copy.clone() }
+    None => {}
+  }
+  let done = turn(candidate, page, event, files)
+  let taken = match move done {
+    Ok(value) => { move value }
+    Err(message) => { return Updated<S>.Rejected(move message) }
+  }
+  if !taken.commit { return Updated<S>.Value(held.state.clone(), None, false, None) }
+  var next: Option<String> = None
+  if taken.renews {
+    next = fresh()
+    if next.is_none() { return Updated<S>.Unavailable }
+  }
   let now = now_ms()
   return app.states.with(|states| {
     let at = states.find(id)
     if at < 0 { return Updated<S>.Gone }
-    if now - states.vals.at(at).touched > app.idle_ms {
-      let _ = states.remove(id)
-      return Updated<S>.Gone
-    }
+    // another event of the session got there while this one was being worked out
     if states.vals.at(at).version != seen { return Updated<S>.Stale }
-    var candidate = match prepared {
-      Some(copy) => { copy.clone() }
-      None => { states.vals.at(at).state.clone() }
-    }
-    let first = if files.len() > 0 { candidate.upload(page, event, files) } else { candidate.update(page, event) }
-    match run_chain(candidate, page, event, move first) {
-      Ok(commit) => {
-        var said: Option<String> = None
-        if commit {
-          if candidate.renew(page, event) {
-            let next = match fresh() {
-              Some(value) => { move value }
-              None => { return Updated<S>.Unavailable }
-            }
-            if states.contains(next) { return Updated<S>.Unavailable }
-            said = candidate.announce(page, event)
-            let version = states.vals.at(at).version + 1
-            let reported = states.vals.at(at).reported
-            let stored = states.vals.at(at).stored
-            let _ = states.remove(id)
-            states.insert(next.clone(), Session<S> { state: candidate.clone(), touched: now, version: version, reported: reported, stored: stored })
-            return Updated<S>.Value(move candidate, move said, true, Some(move next))
-          }
-          said = candidate.announce(page, event)
-          states.vals[at].state = move candidate
-          states.vals[at].version = states.vals.at(at).version + 1
-        }
-        states.vals[at].touched = now
-        return Updated<S>.Value(states.vals.at(at).state.clone(), move said, commit, None)
+    match next {
+      Some(renewed) => {
+        if states.contains(renewed) { return Updated<S>.Unavailable }
+        let reported = states.vals.at(at).reported
+        let stored = states.vals.at(at).stored
+        let _ = states.remove(id)
+        states.insert(renewed.clone(), Session<S> { state: candidate.clone(), touched: now, version: seen + 1, reported: reported, stored: stored })
       }
-      Err(message) => { return Updated<S>.Rejected(move message) }
+      None => {
+        states.vals[at].state = candidate.clone()
+        states.vals[at].version = seen + 1
+        states.vals[at].touched = now
+      }
     }
+    return Updated<S>.Value(candidate.clone(), taken.said.clone(), true, next.clone())
   })
 }
 
@@ -1250,7 +1287,8 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
   }
   match cookie(app, req) {
     Some(id) => {
-      let known = match found(app, id) {
+      let looked = found(app, id)
+      let known = match move looked {
         Ok(value) => { move value }
         Err(problem) => {
           print("yarrow: a session was not resumed: {problem}")
@@ -1259,7 +1297,8 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
       }
       match known {
         Some(held) => {
-          let seen = match met(app, id, held.state.clone(), held.version, req) {
+          let greeted = met(app, id, held.state.clone(), held.version, req)
+          let seen = match move greeted {
             Ok(value) => { move value }
             Err(problem) => { return server.text(422, problem) }
           }
@@ -1281,10 +1320,7 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  var initial = match app.start {
-    Made(init) => { init() }
-    Copied(seed) => { seed.clone() }
-  }
+  var initial = begin(app)
   let had = jar(app, initial, req)
   if had.names.len() > 0 {
     var restored = initial.clone()
@@ -1294,7 +1330,8 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     }
   }
   if !register(app, id, initial, false) { return server.text(503, "session service unavailable") }
-  let seen = match met(app, id, move initial, 0, req) {
+  let greeted = met(app, id, move initial, 0, req)
+  let seen = match move greeted {
     Ok(value) => { move value }
     Err(problem) => { return server.text(422, problem) }
   }
@@ -1318,7 +1355,8 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
     Err(problem) => { return server.text(400, problem) }
   }
   if !crypto.constant_time_eq(data.token, csrf(app, id)) { return server.text(403, "invalid event token") }
-  let known = match found(app, id) {
+  let looked = found(app, id)
+  let known = match move looked {
     Ok(value) => { move value }
     Err(problem) => {
       print("yarrow: a session was not resumed: {problem}")
@@ -1369,52 +1407,67 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   }
 }
 
+// what `restore_local` is given: of the names of `local_vars`, those the page found
+fn found_stored<S: State>(state: view S, event: view Event) -> Params {
+  let declared = writable(state.local_vars())
+  var stored = Params { names: List<String>.new(), values: List<String>.new() }
+  for i in 0..declared.len() {
+    let name = declared.at(i).0.clone()
+    match event.field(name) {
+      Some(value) => {
+        if value.len() > MAX_STORED_BYTES { continue }
+        stored.names.push(move name)
+        stored.values.push(move value)
+      }
+      None => {}
+    }
+  }
+  return move stored
+}
+
 // takes in what the page found in `localStorage`, once per session: afterwards the state is the truth
 fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, path: view String, event: view Event) -> server.Response {
-  var found_value: Option<S> = None
-  var problem = String.new()
   var committed = false
-  app.states.with(|states| {
-    let at = states.find(id)
-    if at >= 0 {
-      if !states.vals.at(at).stored {
-        let declared = writable(states.vals.at(at).state.local_vars())
-        var stored = Params { names: List<String>.new(), values: List<String>.new() }
-        for i in 0..declared.len() {
-          let name = declared.at(i).0.clone()
-          match event.field(name) {
-            Some(value) => {
-              if value.len() > MAX_STORED_BYTES { continue }
-              stored.names.push(move name)
-              stored.values.push(move value)
-            }
-            None => {}
-          }
-        }
-        var copy = states.vals.at(at).state.clone()
-        match copy.restore_local(path, stored) {
-          Ok(kept) => {
-            states.vals[at].stored = true
-            if kept {
-              states.vals[at].state = move copy
-              states.vals[at].version = states.vals.at(at).version + 1
-              committed = true
-            }
-          }
-          Err(message) => { problem = move message }
-        }
+  // again when an event got there while `restore_local` ran, outside every lock
+  while true {
+    var held: Option<S> = None
+    var version = 0
+    var stored = false
+    app.states.with(|states| {
+      let at = states.find(id)
+      if at >= 0 {
+        held = Some(states.vals.at(at).state.clone())
+        version = states.vals.at(at).version
+        stored = states.vals.at(at).stored
       }
-      found_value = Some(states.vals.at(at).state.clone())
+    })
+    let state = match move held {
+      Some(value) => { move value }
+      None => { return server.text(401, "session expired") }
     }
-  })
-  if !problem.is_empty() { return server.text(422, problem) }
-  match found_value {
-    Some(state) => {
+    if stored {
       if committed { persist(app, state, id, None) }
       return answer_event(app, page, state, false, None, path, event)
     }
-    None => { return server.text(401, "session expired") }
+    var copy = state.clone()
+    let asked = copy.restore_local(path, found_stored(state, event))
+    let kept = match move asked {
+      Ok(value) => { value }
+      Err(problem) => { return server.text(422, problem) }
+    }
+    app.states.with(|states| {
+      let at = states.find(id)
+      if at >= 0 && !states.vals.at(at).stored && states.vals.at(at).version == version {
+        states.vals[at].stored = true
+        if kept {
+          states.vals[at].state = copy.clone()
+          states.vals[at].version = version + 1
+          committed = true
+        }
+      }
+    })
   }
+  return server.text(500, "unreachable")
 }
 
 // what the browser gets after an accepted event: the page again or the way to another, and a new session when asked
@@ -1454,14 +1507,18 @@ fn web_address(url: view String) -> Bool {
   return true
 }
 
+fn shown_or_left<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, path: view String, to: view Option<String>) -> server.Response {
+  match to {
+    Some(next) => { return leave(next) }
+    None => { return server.response(200, "text/html; charset=utf-8", fragment(app, page, state, path)) }
+  }
+}
+
 fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, committed: Bool, next_session: view Option<String>, path: view String, event: view Event) -> server.Response {
   var to: Option<String> = None
   if committed { to = state.redirect(path, event) }
   if to.is_none() { to = denied(page, state) }
-  var answer = match to {
-    Some(next) => { leave(next) }
-    None => { server.response(200, "text/html; charset=utf-8", fragment(app, page, state, path)) }
-  }
+  var answer = shown_or_left(app, page, state, path, to)
   set_vars(app, answer, state, None)
   set_local(answer, state)
   if committed {
@@ -1546,31 +1603,57 @@ fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
   if index < 0 || denied(app.routes.entries.at(index), state).is_some() { return false }
   if job.step >= app.task_steps { print("yarrow: the job {job.name} took too many steps")
     return false }
-  var event = match state.work(job.page, job.name, job.step) {
+  let told = state.work(job.page, job.name, job.step)
+  var event = match move told {
     Some(value) => { move value }
     None => { return false }
   }
   event.kind = String.from("task")
   var made: Option<S> = None
   var going = false
-  app.states.with(|states| {
-    let at = states.find(job.sid)
-    if at >= 0 {
-      var copy = states.vals.at(at).state.clone()
-      match copy.progress(job.page, event) {
-        Ok(kept) => {
-          going = true
-          if kept {
-            made = Some(copy.clone())
-            states.vals[at].state = move copy
-            states.vals[at].version = states.vals.at(at).version + 1
-            states.vals[at].reported = states.vals.at(at).reported + 1
-          }
-        }
-        Err(problem) => { print("yarrow: the job {job.name} stopped: {problem}") }
+  // `progress` runs outside every lock, and again on the new state when an event got there meanwhile
+  while true {
+    var latest: Option<S> = None
+    var version = 0
+    app.states.with(|states| {
+      let at = states.find(job.sid)
+      if at >= 0 {
+        latest = Some(states.vals.at(at).state.clone())
+        version = states.vals.at(at).version
+      }
+    })
+    var copy = match move latest {
+      Some(value) => { move value }
+      None => { break }
+    }
+    let taken = copy.progress(job.page, event)
+    let kept = match move taken {
+      Ok(value) => { value }
+      Err(problem) => {
+        print("yarrow: the job {job.name} stopped: {problem}")
+        break
       }
     }
-  })
+    if !kept {
+      going = true
+      break
+    }
+    var done = false
+    app.states.with(|states| {
+      let at = states.find(job.sid)
+      if at >= 0 && states.vals.at(at).version == version {
+        states.vals[at].state = copy.clone()
+        states.vals[at].version = version + 1
+        states.vals[at].reported = states.vals.at(at).reported + 1
+        done = true
+      }
+    })
+    if done {
+      going = true
+      made = Some(move copy)
+      break
+    }
+  }
   match made {
     Some(changed) => {
       changed.committed(job.page, event)
@@ -1719,6 +1802,13 @@ fn asks_socket(req: view server.Request) -> Bool {
   }
 }
 
+fn kept_or_new<S: Clone>(app: view App<S>, known: view Option<Held<S>>) -> S {
+  match known {
+    Some(held) => { return held.state.clone() }
+    None => { return begin(app) }
+  }
+}
+
 // the page of `Pages.missing`, for a GET; plain text for anything else
 fn lost_page<S: Clone + State>(app: view App<S>, req: view server.Request) -> server.Response {
   if !req.method.eq("GET") && !req.method.eq("HEAD") { return server.text(404, "no such page") }
@@ -1729,15 +1819,7 @@ fn lost_page<S: Clone + State>(app: view App<S>, req: view server.Request) -> se
         Some(id) => { snapshot(app, id) }
         None => { None }
       }
-      let state = match known {
-        Some(held) => { held.state.clone() }
-        None => {
-          match app.start {
-            Made(init) => { init() }
-            Copied(seed) => { seed.clone() }
-          }
-        }
-      }
+      let state = kept_or_new(app, known)
       // no session cookie and an event token that matches nothing: the page is for reading
       var answer = show(app, page, "", state, false, req.path)
       answer.status = 404
@@ -1781,12 +1863,12 @@ impl < S: Clone + State > server.Handler for App<S> {
       None => { return }
     }
     // sockets and event streams share one limit: each holds a worker
-    if self.streaming.add(1) >= self.max_streams {
+    let slot = StreamSlot { open: self.streaming.clone() }
+    if self.streaming.get().add(1) >= self.max_streams {
       socket.close(1013, "busy")
     } else {
       push_socket(self, page, id, req.path, socket)
     }
-    let before = self.streaming.add(-1)
   }
 
   fn streams(view self, req: view server.Request) -> Bool {
@@ -1815,14 +1897,14 @@ impl < S: Clone + State > server.Handler for App<S> {
         return
       }
     }
-    if self.streaming.add(1) >= self.max_streams {
+    let slot = StreamSlot { open: self.streaming.clone() }
+    if self.streaming.get().add(1) >= self.max_streams {
       let refused = out.start(503, "text/plain")
     } else {
       // after a restart the stream is what comes back first; a session that cannot be resumed ends it
       let _ = found(self, id)
       push(self, page, id, req.path, out)
     }
-    let before = self.streaming.add(-1)
   }
 
   fn handle(view self, req: view server.Request) -> server.Response {
@@ -1840,10 +1922,7 @@ impl < S: Clone + State > server.Handler for App<S> {
       guard_headers(build)
       return move build
     }
-    var answer = match blocked(self, req) {
-      Some(refused) => { move refused }
-      None => { route(self, req) }
-    }
+    var answer = dispatch(self, req)
     for i in 0..self.finishers.len() {
       let finish = self.finishers.at(i)
       finish(req, answer)
@@ -1860,6 +1939,16 @@ fn blocked<S>(app: view App<S>, req: view server.Request) -> Option<server.Respo
     if answer.is_some() { return move answer }
   }
   return None
+}
+
+// what a guard of `before` says, else the route's answer
+fn dispatch<S: Clone + State>(app: view App<S>, req: view server.Request) -> server.Response {
+  let refused = blocked(app, req)
+  match move refused {
+    Some(answer) => { return move answer }
+    None => {}
+  }
+  return route(app, req)
 }
 
 // the headers every answer carries, unless it set its own
@@ -1888,15 +1977,15 @@ fn route<S: Clone + State>(app: view App<S>, req: view server.Request) -> server
   let index = app.routes.find(req.path)
   if index < 0 { return lost_page(app, req) }
   let page = app.routes.entries.at(index)
-  var answer = if req.method.eq("GET") || req.method.eq("HEAD") {
-    page_get(app, page, req)
-  } else if req.method.eq("POST") {
-    page_post(app, page, req)
-  } else {
-    server.empty(405)
-  }
+  var answer = on_page(app, page, req)
   if answer.status == 405 { server.add_header(answer, "Allow", "GET, HEAD, POST") }
   return move answer
+}
+
+fn on_page<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
+  if req.method.eq("GET") || req.method.eq("HEAD") { return page_get(app, page, req) }
+  if req.method.eq("POST") { return page_post(app, page, req) }
+  return server.empty(405)
 }
 
 // The answer of the API route for this request; None when no route has its path. Exact paths win, then those with
@@ -1957,10 +2046,7 @@ pub fn run_timers<S: Clone + State>(app: view App<S>) -> Int {
 
 fn run_timer<S: Clone + State>(app: view App<S>, index: Int) {
   let job = app.timers.at(index).job.clone()
-  let state = match app.start {
-    Made(init) => { init() }
-    Copied(seed) => { seed.clone() }
-  }
+  let state = begin(app)
   job(state, app.hub())
 }
 
@@ -2079,10 +2165,7 @@ pub fn export<S: Clone + State>(app: view App<S>, directory: view String) -> Res
 }
 
 fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view String, folder: view String, file: view String) -> Result<String, String> {
-  var state = match app.start {
-    Made(init) => { init() }
-    Copied(seed) => { seed.clone() }
-  }
+  var state = begin(app)
   var loaded = state.clone()
   if loaded.load(path)? { state = move loaded }
   // without the script there is nothing to run, and a form must not put what was typed in an address

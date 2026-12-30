@@ -1,0 +1,129 @@
+// A panic in the application ends the request it happened in and nothing else.
+import testing
+import ui
+import yarrow
+import std.net
+import std.http.server
+
+struct State { hits: Int, broken: Shared<Atomic<Bool>> }
+
+derive Clone for State
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn home(state: view State) -> ui.Node {
+  if state.hits == 100 { panic("home is broken") }
+  return ui.paragraph("hits {state.hits}")
+}
+
+fn wall(state: view State, lines: view List<String>) -> ui.Node {
+  if state.broken.get().load() { panic("the wall is broken") }
+  return ui.paragraph("wall")
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("boom") { panic("update is broken") }
+    if event.action.eq("view") {
+      self.hits = 100
+      return Ok(true)
+    }
+    if event.action.eq("save") {
+      self.hits = 50
+      return Ok(true)
+    }
+    self.hits = self.hits + 1
+    return Ok(true)
+  }
+
+  fn save_session(view self, sid: view String) -> Result<Bool, String> {
+    if self.hits == 50 { panic("saving is broken") }
+    return Ok(true)
+  }
+}
+
+// what comes back for `raw`, "" when the connection is closed without an answer
+fn ask(port: Int, raw: view String) -> String {
+  var socket = net.connect(net.address("127.0.0.1", port).unwrap()).unwrap()
+  let _ = net.set_read_timeout(socket, 5000)
+  let _ = net.write(socket, raw)
+  var out = String.new()
+  while true {
+    match net.read(socket, 65536) {
+      Ok(text) => {
+        if text.is_empty() { break }
+        out.push_str(text)
+      }
+      Err(problem) => {
+        assert(!problem.message.contains("timed out"))
+        break
+      }
+    }
+  }
+  return move out
+}
+
+fn press(port: Int, cookie: view String, token: view String, action: view String) -> String {
+  let body = "__rx_token={token}&__rx_kind=click&__rx_action={action}"
+  return ask(port, "POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nCookie: {cookie}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+}
+
+fn token_of(shown: view String) -> String {
+  let prefix = String.from("data-rx-token=\"")
+  let at = shown.find(prefix)
+  return shown.slice(at + prefix.len(), at + prefix.len() + 64)
+}
+
+test "the server goes on after a panic in an event, a view, a save or a live page" {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home)
+  let also = routes.live("/wall", "Wall", wall)
+  let broken = Shared.new(Atomic<Bool>.new(false))
+  var app = yarrow.app_from(move routes, State { hits: 0, broken: broken.clone() }, String.from(KEY)).unwrap()
+  app.limit_streams(1)
+  app.live_for(0)
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  scope {
+    let halt = stop.share()
+    let running = spawn move || {
+      yarrow.serve_on(listener, move app, halt)
+      return 0
+    }
+    var visitor = testing.browser()
+    let token = token_of(testing.fetch(port, visitor, "/"))
+    let cookie = testing.cookies(visitor)
+
+    let lost = press(port, cookie, token, "boom")
+    let after_update = press(port, cookie, token, "add")
+    let shown = press(port, cookie, token, "view")
+    let saved = press(port, cookie, token, "add")
+
+    var other = testing.browser()
+    let fresh_token = token_of(testing.fetch(port, other, "/"))
+    let fresh_cookie = testing.cookies(other)
+    let unsaved = press(port, fresh_cookie, fresh_token, "save")
+    let first_after = press(port, fresh_cookie, fresh_token, "add")
+    let second_after = press(port, fresh_cookie, fresh_token, "add")
+
+    let stream = "GET /wall HTTP/1.1\r\nHost: localhost\r\nCookie: {fresh_cookie}\r\nAccept: text/event-stream\r\n\r\n"
+    broken.get().store(true)
+    let torn = ask(port, stream)
+    broken.get().store(false)
+    let again = ask(port, stream)
+
+    // the server is stopped first: a failed assert must not leave the scope waiting for it
+    stop.request()
+    let _ = running.join()
+    assert(lost.is_empty())
+    assert(after_update.contains("hits 1<"))
+    // the event was kept; the page it asked for could not be drawn
+    assert(shown.is_empty())
+    assert(saved.contains("hits 101<"))
+    assert(first_after.contains("hits 51<"))
+    assert(second_after.contains("hits 52<"))
+    assert(!torn.contains("event: render"))
+    assert(again.contains("event: render"))
+  }
+}

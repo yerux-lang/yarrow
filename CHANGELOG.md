@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: a panic in `update` (or `upload`, `then`, `renew`, `announce`, `progress`, `restore_local`) left the session
+  table locked for good, and every later request failed. These now run outside every lock.
+- Fixed: a panic in a view, a state constructor or a job could end the whole process, through a compiler defect with
+  panics inside `let x = match ..` and `let x = if ..`.
+- Fixed: after a panic in `save_session`, `resume_session` or `end_session` the next save waited for ever.
+- Fixed: a panic while drawing a live page kept one of the streams of `limit_streams` for good.
+- After these, a panic ends only the request it happened in: its connection closes without an answer.
+
 ## 1.6.0
 
 - Pages show a banner while they cannot reach the server; `App.connection_message`.
