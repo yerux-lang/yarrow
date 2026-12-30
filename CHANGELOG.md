@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.6.0
+
 - Pages show a banner while they cannot reach the server; `App.connection_message`.
 - `State.visited` receives the request that opens a page: headers, cookies, address.
 - `Effect.Visit` and `Effect.Open` take the browser to an `http(s)` address, in the tab or a new one.
