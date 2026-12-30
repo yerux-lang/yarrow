@@ -1,0 +1,117 @@
+// Running a site: hooks of `serve`, what a panic in an event reports, and what a database lacks.
+import testing
+import ui
+import yarrow
+import store
+import models
+import std.net
+import std.http.server
+import std.sql
+import std.fs
+
+struct State { hits: Int, log: Shared<Locked<List<String>>> }
+
+derive Clone for State
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn home(state: view State) -> ui.Node { return ui.paragraph("hits {state.hits}") }
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("boom") { panic("update is broken") }
+    self.hits = self.hits + 1
+    return Ok(true)
+  }
+}
+
+fn note(state: view State, what: view String) {
+  state.log.get().with(|lines| { lines.push(what.clone()) })
+}
+
+fn begun(state: view State, hub: yarrow.Hub) { note(state, "started") }
+fn ended(state: view State, hub: yarrow.Hub) { note(state, "stopped") }
+
+fn site(log: view Shared<Locked<List<String>>>) -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home)
+  return yarrow.app_from(move routes, State { hits: 0, log: log.clone() }, String.from(KEY)).unwrap()
+}
+
+fn said(log: view Shared<Locked<List<String>>>) -> String {
+  return log.get().with(|lines| {
+    var out = String.new()
+    for i in 0..lines.len() {
+      if i > 0 { out.push_str("|") }
+      out.push_str(lines.at(i))
+    }
+    return move out
+  })
+}
+
+test "serve runs on_start before it takes connections and on_stop after it stops" {
+  let log = Shared.new(Locked.new(List<String>.new()))
+  var app = site(log)
+  app.on_start(begun)
+  app.on_stop(ended)
+  let listener = net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()
+  let port = net.listener_local_addr(listener).unwrap().port
+  let stop = server.stop_handle()
+  var before = String.new()
+  scope {
+    let halt = stop.share()
+    let running = spawn move || {
+      yarrow.serve_on(listener, move app, halt)
+      return 0
+    }
+    var visitor = testing.browser()
+    let shown = testing.fetch(port, visitor, "/")
+    before = said(log)
+    stop.request()
+    let _ = running.join()
+  }
+  assert(before.eq("started"))
+  assert(said(log).eq("started|stopped"))
+}
+
+test "with on_panic a broken event answers 500, is reported and keeps the state" {
+  let log = Shared.new(Locked.new(List<String>.new()))
+  var app = site(log)
+  app.on_panic(note)
+  let client = server.test_client(move app)
+  var visitor = testing.browser()
+  let first = testing.open(client, visitor, "/")
+  assert(testing.send(client, visitor, "/", "click", "add", "").body.contains("hits 1<"))
+  let broken = testing.send(client, visitor, "/", "click", "boom", "")
+  assert_eq(broken.status, 500)
+  assert(said(log).contains("update is broken at "))
+  assert(testing.send(client, visitor, "/", "click", "add", "").body.contains("hits 2<"))
+}
+
+fn people(with_more: Bool) -> List<models.Model> {
+  var person = models.model("person")
+  person.add(models.text("name"))
+  if with_more {
+    person.add(models.integer("age"))
+    person.add(models.text("email").unique())
+  }
+  var list = List<models.Model>.new()
+  list.push(move person)
+  return move list
+}
+
+test "pending gives the statements that bring a database up to the models" {
+  let path = "/tmp/yarrow_pending_{net.listener_local_addr(net.listen(net.address("127.0.0.1", 0).unwrap()).unwrap()).unwrap().port}.db"
+  let _ = fs.remove_file(path)
+  let db = store.open(path).unwrap()
+  let fresh = models.pending(db, people(false)).unwrap()
+  assert_eq(fresh.len(), 1)
+  assert(fresh.at(0).starts_with("CREATE TABLE"))
+  let made = db.execute(fresh.at(0), sql.args()).unwrap()
+  assert_eq(models.pending(db, people(false)).unwrap().len(), 0)
+  let missing = models.pending(db, people(true)).unwrap()
+  assert_eq(missing.len(), 3)
+  for i in 0..missing.len() { let changed = db.execute(missing.at(i), sql.args()).unwrap() }
+  assert_eq(models.pending(db, people(true)).unwrap().len(), 0)
+  let _ = fs.remove_file(path)
+}

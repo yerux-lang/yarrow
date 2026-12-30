@@ -11,6 +11,9 @@
 - While an event runs, another event of the same session answers 409 without running anything, and page loads and
   jobs do not write the session under it: `update` is not run for an answer that is then thrown away.
 - After these, a panic ends only the request it happened in: its connection closes without an answer.
+- `App.on_panic` answers 500 to an event that panics and reports what it said.
+- `App.on_start` and `App.on_stop` run around `serve`.
+- `models.pending` gives the statements that bring a database up to the models.
 
 ## 1.6.0
 

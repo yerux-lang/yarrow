@@ -344,6 +344,41 @@ pub fn add_column(version: Int, table: view String, col: view Column) -> Migrati
   return migration(version, "add {table}.{col.name}").step("ALTER TABLE {table} ADD COLUMN {col.name} {type_name(col.kind)}")
 }
 
+// whether `probe` can be asked: false when the answer is `lacking`, Err for anything else that goes wrong
+fn has(db: view store.Db, probe: view String, lacking: view String) -> Result<Bool, String> {
+  match db.query(probe, sql.args()) {
+    Ok(_) => { return Ok(true) }
+    Err(problem) => {
+      if problem.contains(lacking) { return Ok(false) }
+      return Err(move problem)
+    }
+  }
+}
+
+/// The statements that would bring the database up to `list`: the tables that are missing and the columns that are
+/// missing in those there, in order; none when it has them all. Put them in a numbered `migration` of your own: this
+/// changes nothing. As with `add_column`, a new column comes nullable; a `unique` one gets an index. It does not see
+/// columns that changed type, or that the models no longer have.
+pub fn pending(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
+  var out = List<String>.new()
+  for i in 0..list.len() {
+    let model = list.at(i)
+    model.check()?
+    // `std.sql` has no list of tables or columns: each is asked for, with names that `check` accepted
+    if !has(db, "SELECT id FROM {model.table} LIMIT 0", "no such table")? {
+      out.push(model.create_sql())
+      continue
+    }
+    for k in 0..model.columns.len() {
+      let col = model.columns.at(k)
+      if has(db, "SELECT {col.name} FROM {model.table} LIMIT 0", "no such column")? { continue }
+      out.push("ALTER TABLE {model.table} ADD COLUMN {col.name} {type_name(col.kind)}")
+      if col.unique { out.push("CREATE UNIQUE INDEX {model.table}_{col.name} ON {model.table} ({col.name})") }
+    }
+  }
+  return Ok(move out)
+}
+
 /// The highest migration that was applied; 0 for none.
 pub fn current_version(db: view store.Db) -> Result<Int, String> {
   let made = db.execute("CREATE TABLE IF NOT EXISTS yarrow_migrations (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, name TEXT NOT NULL, applied INTEGER NOT NULL)", sql.args())?

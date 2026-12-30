@@ -334,6 +334,20 @@ site is refused; authorize everything else yourself (`server.bearer_token`), do 
 escape what you put in a page. `before` sees every request, live connections included, and may answer in its place;
 `after` sees every answer that is not a stream or a socket. A refused event stream carries only the status and body.
 
+## Running: start, stop, panics and the schema
+
+```
+site.on_start(warm)                    // fn warm(state: view State, hub: yarrow.Hub), before connections are taken
+site.on_stop(flush)                    // the same, after `serve` was asked to stop and answered what it had
+site.on_panic(report)                  // fn report(state: view State, what: view String)
+let todo = models.pending(db, list)?   // the statements a database lacks, for a migration of your own
+```
+
+A panic ends only the request it happened in. Without `on_panic` its connection closes with no answer; with it, a
+panic in an event answers 500 and is reported, at the cost of a thread per event. Panics in views, `load` and jobs
+are not reported through it. The compiler in use still ends the whole process when the panic is inside your own
+`let x = match ..` or `let x = if ..`: return from each arm instead.
+
 ## Query strings, the browser and files
 
 `State.query(page, query)` gets `?page=2&q=lem` before `load`, also with nothing in it, so that the state can go back

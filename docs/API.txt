@@ -73,6 +73,7 @@ models: fn integer(name: view String) -> Column
 models: fn migrate(db: view store.Db, list: view List<Migration>) -> Result<Int, String>
 models: fn migration(version: Int, name: view String) -> Migration
 models: fn model(table: view String) -> Model
+models: fn pending(db: view store.Db, list: view List<Model>) -> Result<List<String>, String>
 models: fn real(name: view String) -> Column
 models: fn text(name: view String) -> Column
 models: struct Column
@@ -231,6 +232,9 @@ yarrow: App.fn limit_streams(mut self, count: Int)
 yarrow: App.fn limit_task_steps(mut self, count: Int)
 yarrow: App.fn live_for(mut self, milliseconds: Int)
 yarrow: App.fn max_upload(mut self, bytes: Int)
+yarrow: App.fn on_panic(mut self, report: shared fn(view S, view String))
+yarrow: App.fn on_start(mut self, job: shared fn(view S, Hub))
+yarrow: App.fn on_stop(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn require_secure_cookies(mut self)
 yarrow: App.fn use_styles(mut self, css: view String) -> Bool
 yarrow: App.fn use_task_workers(mut self, count: Int)

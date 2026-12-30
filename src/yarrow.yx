@@ -17,6 +17,8 @@ import std.time
 
 pub struct Event { kind: String, action: String, value: String, fields: List < (String, String) > }
 
+derive Clone for Event
+
 impl Event {
   /// Missing or duplicate ordinary form fields have no single value.
   fn field(view self, name: view String) -> Option<String> {
@@ -467,7 +469,14 @@ pub struct App<S> {
   /// what the page says while it cannot reach the server
   offline: String,
   timers: List<Timer<S>>,
+  /// run by `serve` before it accepts and after it stopped
+  starts: List<Hook<S>>,
+  stops: List<Hook<S>>,
+  /// told what a panic in an event said; set, events run behind a boundary
+  panicked: Option<shared fn(view S, view String)>,
 }
+
+struct Hook<S> { job: shared fn(view S, Hub) }
 
 struct Timer<S> { every_ms: Int, job: shared fn(view S, Hub) }
 
@@ -497,6 +506,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
+    starts: List<Hook<S>>.new(), stops: List<Hook<S>>.new(), panicked: None,
   })
 }
 
@@ -580,6 +590,20 @@ impl < S > App<S> {
     self.timers.push(Timer<S> { every_ms: milliseconds, job: move job })
     return true
   }
+
+  /// Runs `job` once when `serve` starts, before it takes connections: to open or prepare what the pages share. It
+  /// gets a state and the `Hub` as a job of `every` does. A panic in it stops the program. Several run in the order
+  /// added.
+  fn on_start(mut self, job: shared fn(view S, Hub)) { self.starts.push(Hook<S> { job: move job }) }
+
+  /// Runs `job` once when `serve` has been asked to stop and has answered what it had: to flush or close.
+  fn on_stop(mut self, job: shared fn(view S, Hub)) { self.stops.push(Hook<S> { job: move job }) }
+
+  /// Without this, a panic in an event closes its connection without an answer. With it, `update`, `upload`, `then`,
+  /// `renew` and `announce` run behind a boundary: the event answers 500, the state is kept as it was and `report`
+  /// gets the state as the event found it and what the panic said and where, to log or send it. It costs a thread for each event. Panics elsewhere
+  /// (views, `load`, jobs) are not reported here. See `std.recover`, which is experimental.
+  fn on_panic(mut self, report: shared fn(view S, view String)) { self.panicked = Some(move report) }
 
   fn use_styles(mut self, css: view String) -> Bool {
     if css.to_lower().contains("</style") { return false }
@@ -937,7 +961,7 @@ fn run_chain<S: State>(state: mut S, page: view String, event: view Event, first
   return Ok(true)
 }
 
-enum Updated<S> { Gone, Stale, Unavailable, Rejected(String), Value(S, Option<String>, Bool, Option<String>) }
+enum Updated<S> { Gone, Stale, Unavailable, Failed, Rejected(String), Value(S, Option<String>, Bool, Option<String>) }
 
 // what the application makes of one event
 struct Turn { commit: Bool, renews: Bool, said: Option<String> }
@@ -949,6 +973,33 @@ fn turn<S: State>(state: mut S, page: view String, event: view Event, files: vie
   if !commit { return Ok(Turn { commit: false, renews: false, said: None }) }
   let renews = state.renew(page, event)
   return Ok(Turn { commit: true, renews: renews, said: state.announce(page, event) })
+}
+
+fn worked<S: Clone + State>(state: view S, page: view String, event: view Event, files: view List<Upload>) -> (S, Result<Turn, String>) {
+  var copy = state.clone()
+  let result = turn(copy, page, event, files)
+  return (move copy, move result)
+}
+
+// `turn` on a copy of `candidate`, behind the boundary of `on_panic` when there is one; None after a panic
+fn attempt<S: Clone + State>(app: view App<S>, candidate: view S, page: view String, event: view Event, files: view List<Upload>) -> Option<(S, Result<Turn, String>)> {
+  var given = List<Upload>.new()
+  for i in 0..files.len() { given.push(files.at(i).clone()) }
+  match app.panicked {
+    None => { return Some(worked(candidate, page, event, given)) }
+    Some(report) => {
+      let state = candidate.clone()
+      let at = page.clone()
+      let what = event.clone()
+      match recover.catch(move || worked(state, at, what, given)) {
+        Ok(done) => { return Some(move done) }
+        Err(info) => {
+          report(candidate, "{info.message} at {info.location}")
+          return None
+        }
+      }
+    }
+  }
 }
 
 // `prepared` is the copy `prepare` worked on, taken at version `seen`. The application runs on a copy and outside every
@@ -965,7 +1016,11 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
     Some(copy) => { candidate = copy.clone() }
     None => {}
   }
-  let done = turn(candidate, page, event, files)
+  let tried = attempt(app, candidate, page, event, files)
+  let (changed, done) = match move tried {
+    Some(value) => { move value }
+    None => { return Updated<S>.Failed }
+  }
   let taken = match move done {
     Ok(value) => { move value }
     Err(message) => { return Updated<S>.Rejected(move message) }
@@ -988,15 +1043,15 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
         let reported = states.vals.at(at).reported
         let stored = states.vals.at(at).stored
         let _ = states.remove(id)
-        states.insert(renewed.clone(), Session<S> { state: candidate.clone(), touched: now, version: seen + 1, reported: reported, stored: stored })
+        states.insert(renewed.clone(), Session<S> { state: changed.clone(), touched: now, version: seen + 1, reported: reported, stored: stored })
       }
       None => {
-        states.vals[at].state = candidate.clone()
+        states.vals[at].state = changed.clone()
         states.vals[at].version = seen + 1
         states.vals[at].touched = now
       }
     }
-    return Updated<S>.Value(candidate.clone(), taken.said.clone(), true, next.clone())
+    return Updated<S>.Value(changed.clone(), taken.said.clone(), true, next.clone())
   })
 }
 
@@ -1421,6 +1476,7 @@ fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view s
   match claimed_change(app, id, req.path, data.event, data.files, held.state, held.version) {
     Updated.Gone => { return server.text(401, "session expired") }
     Updated.Unavailable => { return server.text(503, "session service unavailable") }
+    Updated.Failed => { return server.text(500, "the event could not be handled") }
     Updated.Stale => { return server.text(409, "the page changed meanwhile; try again") }
     Updated.Rejected(problem) => { return server.text(422, problem) }
     Updated.Value(state, said, committed, next_session) => {
@@ -2115,6 +2171,14 @@ fn run_timer<S: Clone + State>(app: view App<S>, index: Int) {
   job(state, app.hub())
 }
 
+fn run_hooks<S: Clone + State>(app: view App<S>, hooks: view List<Hook<S>>) {
+  for i in 0..hooks.len() {
+    let job = hooks.at(i).job.clone()
+    let state = begin(app)
+    job(state, app.hub())
+  }
+}
+
 fn tick<S: Clone + State>(site: view Shared<App<S>>, index: Int) { run_timer(site.get(), index) }
 
 fn timer_loop<S: Clone + State>(site: Shared<App<S>>, halt: Shared<Atomic<Bool>>, index: Int) -> Int {
@@ -2141,6 +2205,7 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
   limits.max_body = site.largest
   let count = site.task_workers
   let timed = site.timers.len()
+  run_hooks(site, site.starts)
   let shared = Shared.new(move site)
   let halt = Shared.new(Atomic<Bool>.new(false))
   scope {
@@ -2164,6 +2229,7 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
       let _ = hand.join()
     }
   }
+  run_hooks(shared.get(), shared.get().stops)
 }
 
 // the files of `from` under `to`, as `assets` serves them: no names starting with a dot, no links
