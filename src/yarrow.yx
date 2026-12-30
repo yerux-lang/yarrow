@@ -2025,7 +2025,8 @@ test "a page load invalidates events checked against older session state" {
   assert(register(app, "local-test-session", seed, false))
   let before = snapshot(app, "local-test-session").unwrap()
   assert(before.state.writable)
-  let loaded = opened(app, "local-test-session", before.state.clone(), before.version, "/").unwrap()
+  let none = Params { names: List<String>.new(), values: List<String>.new() }
+  let loaded = opened(app, "local-test-session", before.state.clone(), before.version, "/", none).unwrap()
   assert(!loaded.writable)
   let event = Event { kind: String.from("click"), action: String.from("write"), value: String.new(), fields: List<(String, String)>.new() }
   let no_files = List<Upload>.new()
