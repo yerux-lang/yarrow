@@ -57,6 +57,41 @@ pub fn callout(tone: view String, message: view String) -> ui.Node {
   return move out
 }
 
+/// A turning ring for something under way; `label` is what screen readers say.
+pub fn spinner(label: view String) -> ui.Node {
+  var out = classed("span", "", "rx-spinner")
+  out.set("role", "status")
+  out.set("aria-label", label)
+  return move out
+}
+
+/// The initials of a name in a circle: of the first and the last word.
+pub fn avatar(name: view String) -> ui.Node {
+  let words = name.trim().split(" ")
+  var letters = String.new()
+  for i in 0..words.len() {
+    if i > 0 && i < words.len() - 1 { continue }
+    let word = String.from(words.at(i))
+    if word.is_empty() { continue }
+    // a whole character, however many bytes it takes
+    var end = 1
+    while end < word.len() && word.byte(end) >= 128 && word.byte(end) < 192 { end = end + 1 }
+    letters.push_str(word.slice(0, end))
+  }
+  var out = classed("span", letters, "rx-avatar")
+  out.set("role", "img")
+  out.set("aria-label", name)
+  return move out
+}
+
+/// Grey lines where content is still to come, as while a job (`State.task`) runs.
+pub fn skeleton(lines: Int) -> ui.Node {
+  var out = classed("div", "", "rx-skeleton")
+  out.set("aria-hidden", "true")
+  for i in 0..lines { out.append(ui.element("span", "")) }
+  return move out
+}
+
 pub fn divider() -> ui.Node { return ui.element("hr", "") }
 
 /// `source` is a local path or an `https://` address. The page's security policy allows no images by default:

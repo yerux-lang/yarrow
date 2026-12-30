@@ -340,15 +340,21 @@ escape what you put in a page. `before` sees every request, live connections inc
 to its first page. Anyone can write an address: check what it says.
 
 After an event, `State.effects` may return `yarrow.Effect.Focus(name)`, `ScrollTo(name)`, `Copy(text)`,
-`Download(path, name)` or `Title(text)`. The path of a download is one of this site, as an `App.api` route. Browsers
-allow `Copy` shortly after a click or a key, and may refuse otherwise.
+`Download(path, name)`, `Title(text)`, or `Visit(url)` and `Open(url)` (this tab or a new one, `http(s)` only). The
+path of a download is one of this site, as an `App.api` route. Browsers allow `Copy` shortly after a click or a key,
+and may refuse otherwise, as they may refuse to open a tab.
 
 On a node: `confirm("Delete?")` asks before sending, `once()` ignores a second click while the first is on its way
 and `debounce(800)` sets the pause of a field checked while typed. None of them replaces a check on the server.
 
 `app.assets("/assets", "assets")` serves that folder (not names starting with a dot, nor anything outside it) and lets
 pages show its images and fonts; `app.favicon("/assets/icon.png")` and `app.language("es")` set the head of the pages.
-`export` does not copy the folder.
+`export` copies the folder.
+
+`State.visited(page, request)` gets the request that opens a page (headers, cookies, `server.remote_addr`). While a
+page cannot reach the server it says so in a banner, whose words are `app.connection_message("Sin conexión")`.
+`app.every(60000, job)` runs `job(state, hub)` each minute while the site is served: with `app_from` the state is the
+seed, with what it shares, and the `Hub` publishes to live pages. `widgets.spinner`, `widgets.avatar` and `widgets.skeleton` show that something is under way or whose it is.
 
 ## What the browser keeps
 

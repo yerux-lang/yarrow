@@ -181,6 +181,7 @@ ui: fn text(value: view String) -> Node
 ui: struct Node
 ui: struct Props
 widgets: fn area_chart(label: view String, values: view List<Int>) -> ui.Node
+widgets: fn avatar(name: view String) -> ui.Node
 widgets: fn badge(label: view String) -> ui.Node
 widgets: fn bar_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 widgets: fn bullets(lines: view List<String>) -> ui.Node
@@ -205,8 +206,10 @@ widgets: fn progress(value: Int, total: Int) -> ui.Node
 widgets: fn quote(words: view String) -> ui.Node
 widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
 widgets: fn row() -> ui.Node
+widgets: fn skeleton(lines: Int) -> ui.Node
 widgets: fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node
 widgets: fn spacer(size: Int) -> ui.Node
+widgets: fn spinner(label: view String) -> ui.Node
 widgets: fn table(headers: view List<String>, rows: view List<List<String>>) -> ui.Node
 widgets: fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node
 widgets: fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node
@@ -218,6 +221,8 @@ yarrow: App.fn allow_images(mut self)
 yarrow: App.fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) -> Result<Bool, String>
 yarrow: App.fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String>
 yarrow: App.fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>)
+yarrow: App.fn connection_message(mut self, text: view String)
+yarrow: App.fn every(mut self, milliseconds: Int, job: shared fn(view S, Hub)) -> Bool
 yarrow: App.fn favicon(mut self, path: view String) -> Bool
 yarrow: App.fn hub(view self) -> Hub
 yarrow: App.fn language(mut self, code: view String) -> Bool
@@ -236,8 +241,10 @@ yarrow: Component.fn render(view self) -> ui.Node
 yarrow: Effect.Copy(String)
 yarrow: Effect.Download(String, String)
 yarrow: Effect.Focus(String)
+yarrow: Effect.Open(String)
 yarrow: Effect.ScrollTo(String)
 yarrow: Effect.Title(String)
+yarrow: Effect.Visit(String)
 yarrow: Event.fn field(view self, name: view String) -> Option<String>
 yarrow: Event.fn within(view self, key: view String) -> Option<Event>
 yarrow: Hub.fn publish(view self, path: view String, line: view String)
@@ -269,6 +276,7 @@ yarrow: State.fn task(view self, page: view String, event: view Event) -> Option
 yarrow: State.fn then(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String>
+yarrow: State.fn visited(mut self, page: view String, request: view server.Request) -> Result<Bool, String>
 yarrow: State.fn work(view self, page: view String, job: view String, step: Int) -> Option<Event>
 yarrow: Upload.fn accepts(view self, kinds: view List<String>, largest: Int) -> Bool
 yarrow: Upload.fn kind(view self) -> String
@@ -284,6 +292,7 @@ yarrow: fn pages<S>() -> Pages<S>
 yarrow: fn params(pattern: view String, path: view String) -> Option<Params>
 yarrow: fn report(action: view String, value: view String) -> Event
 yarrow: fn run_tasks<S: Clone + State>(app: view App<S>) -> Int
+yarrow: fn run_timers<S: Clone + State>(app: view App<S>) -> Int
 yarrow: fn serve<S: Clone + State>(site: App<S>, port: Int) -> Int
 yarrow: fn serve_at<S: Clone + State>(site: App<S>, host: view String, port: Int) -> Int
 yarrow: fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop)

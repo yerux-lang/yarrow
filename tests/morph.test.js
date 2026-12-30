@@ -204,6 +204,30 @@ console.log('storage: localStorage entries kept and handed back');
   assert.deepStrictEqual(asked, ['Delete?']);
 }
 console.log('effects: what the server asks of the browser, confirmation and once');
+{
+  const { notice, perform, commands } = require('../src/client.js');
+  const banner = { hidden: true };
+  let timer = null;
+  const note = notice(banner, run => (timer = run), () => { timer = null; });
+  note.lost(4000);
+  assert.strictEqual(banner.hidden, true, 'not at once');
+  note.back();
+  assert.strictEqual(timer, null, 'a connection that comes back says nothing');
+  note.lost(4000);
+  timer();
+  assert.strictEqual(banner.hidden, false);
+  note.back();
+  assert.strictEqual(banner.hidden, true);
+  note.lost(8000);
+  note.lost(0);
+  assert.strictEqual(banner.hidden, false, 'a failed request does not wait');
+
+  const gone = [];
+  perform(commands('visit=https%3A%2F%2Fpay.example%2Fx&open=http%3A%2F%2Fa.example&visit=javascript%3Aalert(1)'),
+    { visit: url => gone.push('visit ' + url), open: url => gone.push('open ' + url) });
+  assert.deepStrictEqual(gone, ['visit https://pay.example/x', 'open http://a.example']);
+  console.log('connection: the banner; effects: other addresses');
+}
 (async () => {
   const { watchBuild } = require('../src/client.js');
   // the same build, a server that is down, an error page and then another build

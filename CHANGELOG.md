@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pages show a banner while they cannot reach the server; `App.connection_message`.
+- `State.visited` receives the request that opens a page: headers, cookies, address.
+- `Effect.Visit` and `Effect.Open` take the browser to an `http(s)` address, in the tab or a new one.
+- `App.every` runs a job at intervals while the site is served; `run_timers` for tests.
+- `widgets.spinner`, `widgets.avatar` and `widgets.skeleton`.
+- `export` copies the folders of `App.assets`.
+- Fixed: the favicon link was also added after a `<title>` further down the page.
 - `State.query` receives the query string of a page before `load`; going back between two queries of one path now
   loads it again.
 - `State.effects` asks the browser to move the focus, scroll, copy a text, download a file or change the title.

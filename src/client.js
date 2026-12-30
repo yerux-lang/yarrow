@@ -166,6 +166,10 @@
       } else if (kind === 'download') {
         if (value.startsWith('/') && !value.startsWith('//')) env.download(value, name || '');
       } else if (kind === 'title') env.title(value);
+      else if (/^https?:\/\//i.test(value)) {
+        if (kind === 'visit') env.visit(value);
+        else if (kind === 'open') env.open(value);
+      }
     }
   }
 
@@ -186,13 +190,35 @@
     return turn();
   }
 
+  // Shows `banner` while the server cannot be reached: after `wait` milliseconds, so that a stream or a socket
+  // that closes and comes back at once says nothing.
+  function notice(banner, later, cancel) {
+    let waiting = null;
+    return {
+      lost(wait) {
+        if (!banner || !banner.hidden || (waiting !== null && wait > 0)) return;
+        cancel(waiting);
+        waiting = null;
+        if (wait > 0) waiting = later(() => { waiting = null; banner.hidden = false; }, wait);
+        else banner.hidden = false;
+      },
+      back() {
+        if (!banner) return;
+        cancel(waiting);
+        waiting = null;
+        banner.hidden = true;
+      }
+    };
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
+    module.exports = { notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
   const root = document.getElementById('rx-root');
   const status = document.getElementById('rx-status');
+  const offline = notice(document.getElementById('rx-offline'), (run, wait) => setTimeout(run, wait), clearTimeout);
   let pending = Promise.resolve();
 
   function swap(html, mode) {
@@ -207,12 +233,16 @@
   function listen() {
     if (source) source.close();
     source = null;
+    offline.back();
     if (!root.hasAttribute('data-rx-live')) return;
     source = root.hasAttribute('data-rx-socket') && window.WebSocket ? channel() : events();
   }
 
   function events() {
     const stream = new EventSource(location.pathname);
+    stream.addEventListener('open', () => offline.back());
+    // the browser waits some seconds before it opens another one
+    stream.addEventListener('error', () => offline.lost(8000));
     stream.addEventListener('render', event => swap(event.data, 'push'));
     stream.addEventListener('goto', event => {
       stream.close();
@@ -239,7 +269,10 @@
     };
     function open() {
       socket = new WebSocket(url);
-      socket.onopen = () => { opened = true; };
+      socket.onopen = () => {
+        opened = true;
+        offline.back();
+      };
       socket.onmessage = event => {
         if (done) return;
         delay = 500;
@@ -257,6 +290,7 @@
           if (source === handle) source = events();
           return;
         }
+        offline.lost(4000);
         retry = setTimeout(open, delay);
         delay = Math.min(delay * 2, 10000);
       };
@@ -338,8 +372,12 @@
       link.click();
       link.remove();
     },
-    title: value => { document.title = value; }
+    title: value => { document.title = value; },
+    visit: url => location.assign(url),
+    open: url => window.open(url, '_blank', 'noopener,noreferrer')
   };
+  window.addEventListener('offline', () => offline.lost(0));
+  window.addEventListener('online', () => offline.back());
 
   function send(kind, action, value, form, extra, source_item) {
     const held = source_item && source_item.hasAttribute('data-rx-once') ? source_item : null;
@@ -360,6 +398,7 @@
       status.textContent = '';
       try {
         const response = await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
+        offline.back();
         const token = response.headers.get('X-Yarrow-Token');
         if (token) root.dataset.rxToken = token;
         if (!response.ok) {
@@ -382,6 +421,7 @@
         }
       } catch (_) {
         status.textContent = 'Could not send the event.';
+        offline.lost(0);
       } finally {
         root.removeAttribute('aria-busy');
         busy.delete(held);

@@ -11,6 +11,7 @@ import std.io
 import std.http.server
 import std.websocket
 import std.net
+import std.recover
 import std.text as strings
 import std.time
 
@@ -156,6 +157,11 @@ pub trait State {
   /// Change the authenticated identity through an event that renews the session.
   fn load(mut self, page: view String) -> Result<Bool, String> { return Ok(false) }
 
+  /// Called when a browser opens a page, before `query` and `load`, with its request: headers, cookies and the
+  /// address (`server.remote_addr`, which behind a proxy is the proxy's). Ok(true) keeps the changed state. All of it
+  /// but the address of a direct connection is what the client chose to say.
+  fn visited(mut self, page: view String, request: view server.Request) -> Result<Bool, String> { return Ok(false) }
+
   /// True after an event that changes who the visitor is (signing in or out): the session gets a new identifier,
   /// so that one planted or seen before is worth nothing.
   fn renew(view self, page: view String, event: view Event) -> Bool { return false }
@@ -225,6 +231,11 @@ pub enum Effect {
   Download(String, String),
   /// change the title of the tab
   Title(String),
+  /// take the tab to an `http://` or `https://` address, here or elsewhere (a payment or sign-in page); other
+  /// addresses are left out
+  Visit(String),
+  /// open such an address in a new tab, which the browser may block when the click was long ago
+  Open(String),
 }
 
 const MAX_EFFECTS: Int = 4096
@@ -451,7 +462,12 @@ pub struct App<S> {
   folders: List<(String, String)>,
   icon: String,
   lang: String,
+  /// what the page says while it cannot reach the server
+  offline: String,
+  timers: List<Timer<S>>,
 }
+
+struct Timer<S> { every_ms: Int, job: shared fn(view S, Hub) }
 
 pub fn app<S>(routes: Pages<S>, init: shared fn() -> S, secret: view String) -> Result<App<S>, String> {
   return build < S > (move routes, Start<S>.Made(move init), secret)
@@ -477,6 +493,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Atomic<Int>.new(0),
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
+    offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
   })
 }
 
@@ -514,7 +531,7 @@ impl < S > App<S> {
   /// them anything a visitor wrote. False, and nothing changes, if they would close the style element.
   /// Serves the files of `folder` under `prefix` ("/assets"): images, fonts, a favicon. They are sent with their
   /// type and an `ETag`, never a name that starts with a dot or a way out of the folder, and pages may then show
-  /// images and fonts of this site. `before` guards apply to them. `export` does not copy the folder.
+  /// images and fonts of this site. `before` guards apply to them, and `export` copies the folder under `prefix`.
   fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String> {
     if !local(prefix) || prefix.len() < 2 || prefix.ends_with("/") || !valid_pattern(prefix) || prefix.contains(":") || prefix.contains("*") {
       return Err("invalid prefix for assets: {prefix}")
@@ -544,6 +561,20 @@ impl < S > App<S> {
       if !(b == 45 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)) { return false }
     }
     self.lang = code.clone()
+    return true
+  }
+
+  /// What pages say, over everything, while they cannot reach the server ("Connection lost. Trying again..."); ""
+  /// shows nothing.
+  fn connection_message(mut self, text: view String) { self.offline = text.clone() }
+
+  /// Runs `job` every so often while `serve` runs, on a thread of its own, the first time after one interval: to
+  /// publish what changes by itself or to clean up. The job gets a state as a new visitor would (with `app_from`,
+  /// the seed, so what it holds in a `Shared<..>`) and the `Hub` to reach live pages; it captures nothing. One that
+  /// panics is run again at its next time. False for less than 10 ms.
+  fn every(mut self, milliseconds: Int, job: shared fn(view S, Hub)) -> Bool {
+    if milliseconds < 10 { return false }
+    self.timers.push(Timer<S> { every_ms: milliseconds, job: move job })
     return true
   }
 
@@ -944,7 +975,7 @@ fn document(title: view String, summary: view String, nonce: view String, token:
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} #rx-offline{{position:fixed;top:0;left:0;right:0;margin:0;padding:.5rem;text-align:center;background:#a11432;color:#fff;z-index:20}} .rx-spinner{{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rx-line);border-top-color:var(--rx-accent);border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.2em}} @keyframes rx-turn{{to{{transform:rotate(360deg)}}}} .rx-avatar{{display:inline-flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--rx-soft);border:1px solid var(--rx-line);font-size:.85rem;font-weight:700}} .rx-skeleton{{display:flex;flex-direction:column;gap:.5rem}} .rx-skeleton span{{height:.9rem;border-radius:.3rem;background:var(--rx-line);animation:rx-pulse 1.2s ease-in-out infinite alternate}} .rx-skeleton span:last-child{{width:60%}} @keyframes rx-pulse{{to{{opacity:.4}}}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -1117,10 +1148,21 @@ fn sources<S>(app: view App<S>) -> String {
 fn head_of<S>(app: view App<S>, shown: String) -> String {
   var out = move shown
   if !app.lang.eq("en") { out = out.replace("<html lang=\"en\">", "<html lang=\"{app.lang}\">") }
+  // the first of each only: a page may have a `<title>` of its own further down, as a chart does
   if !app.icon.is_empty() {
-    out = out.replace("</title>", "</title><link rel=\"icon\" href=\"{strings.escape_html(app.icon)}\">")
+    out = spliced(out, "</title>", "", "<link rel=\"icon\" href=\"{strings.escape_html(app.icon)}\">")
+  }
+  if !app.offline.is_empty() {
+    out = spliced(out, "<p id=\"rx-status\"", "<p id=\"rx-offline\" role=\"alert\" hidden>{strings.escape_html(app.offline)}</p>", "")
   }
   return move out
+}
+
+// `text` with `before` and `after` around the first `mark`, as it was when there is none
+fn spliced(text: view String, mark: view String, before: view String, after: view String) -> String {
+  let at = text.find(mark)
+  if at < 0 { return text.clone() }
+  return "{text.slice(0, at)}{before}{mark}{after}{text.slice(at + mark.len(), text.len())}"
 }
 
 fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
@@ -1147,6 +1189,22 @@ fn visit<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String
     }
     None => { return show(app, page, id, state, new_cookie, path) }
   }
+}
+
+// `visited` for the page being opened, kept like what `load` finds: the state and its version
+fn met<S: Clone + State>(app: view App<S>, id: view String, state: S, version: Int, req: view server.Request) -> Result<Held<S>, String> {
+  var copy = state.clone()
+  if !copy.visited(req.path, req)? { return Ok(Held<S> { state: move state, version: version }) }
+  var kept = version
+  app.states.with(|states| {
+    let at = states.find(id)
+    if at >= 0 && states.vals.at(at).version == version {
+      states.vals[at].state = copy.clone()
+      states.vals[at].version = version + 1
+      kept = version + 1
+    }
+  })
+  return Ok(Held<S> { state: move copy, version: kept })
 }
 
 // `load` for the page being opened: the state to show, kept in the session unless an event got there first
@@ -1201,7 +1259,11 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
       }
       match known {
         Some(held) => {
-          match opened(app, id, held.state.clone(), held.version, req.path, asked) {
+          let seen = match met(app, id, held.state.clone(), held.version, req) {
+            Ok(value) => { move value }
+            Err(problem) => { return server.text(422, problem) }
+          }
+          match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
             Ok(state) => {
               var answer = visit(app, page, id, state, false, req.path)
               set_vars(app, answer, state, Some(jar(app, state, req)))
@@ -1232,7 +1294,11 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     }
   }
   if !register(app, id, initial, false) { return server.text(503, "session service unavailable") }
-  match opened(app, id, move initial, 0, req.path, asked) {
+  let seen = match met(app, id, move initial, 0, req) {
+    Ok(value) => { move value }
+    Err(problem) => { return server.text(422, problem) }
+  }
+  match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
     Ok(state) => {
       var answer = visit(app, page, id, state, true, req.path)
       set_vars(app, answer, state, Some(move had))
@@ -1359,6 +1425,8 @@ fn commands(effects: view List<Effect>) -> Option<String> {
     // a download from another site is left out whole
     match effects.at(i) {
       Download(path, _) => { if !local(path) { continue } }
+      Visit(url) => { if !web_address(url) { continue } }
+      Open(url) => { if !web_address(url) { continue } }
       _ => {}
     }
     if !out.is_empty() { out.push_str("&") }
@@ -1368,10 +1436,22 @@ fn commands(effects: view List<Effect>) -> Option<String> {
       Copy(text) => { out.push_str("copy={encoded(text)}") }
       Download(path, name) => { out.push_str("download={encoded(path)}&as={encoded(name)}") }
       Title(text) => { out.push_str("title={encoded(text)}") }
+      Visit(url) => { out.push_str("visit={encoded(url)}") }
+      Open(url) => { out.push_str("open={encoded(url)}") }
     }
   }
   if out.len() > MAX_EFFECTS { return None }
   return Some(move out)
+}
+
+// an address of the web and nothing that runs (`javascript:`, `data:`)
+fn web_address(url: view String) -> Bool {
+  let lower = url.to_lower()
+  if !(lower.starts_with("https://") && url.len() > 8 || lower.starts_with("http://") && url.len() > 7) { return false }
+  for i in 0..url.len() {
+    if url.byte(i) <= 32 || url.byte(i) == 127 { return false }
+  }
+  return true
 }
 
 fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: view S, committed: Bool, next_session: view Option<String>, path: view String, event: view Event) -> server.Response {
@@ -1869,12 +1949,47 @@ pub fn serve_at<S: Clone + State>(site: App<S>, host: view String, port: Int) ->
   return 0
 }
 
+/// Runs every job of `App.every` once on this thread, for tests; gives how many ran.
+pub fn run_timers<S: Clone + State>(app: view App<S>) -> Int {
+  for i in 0..app.timers.len() { run_timer(app, i) }
+  return app.timers.len()
+}
+
+fn run_timer<S: Clone + State>(app: view App<S>, index: Int) {
+  let job = app.timers.at(index).job.clone()
+  let state = match app.start {
+    Made(init) => { init() }
+    Copied(seed) => { seed.clone() }
+  }
+  job(state, app.hub())
+}
+
+fn tick<S: Clone + State>(site: view Shared<App<S>>, index: Int) { run_timer(site.get(), index) }
+
+fn timer_loop<S: Clone + State>(site: Shared<App<S>>, halt: Shared<Atomic<Bool>>, index: Int) -> Int {
+  var due = now_ms() + site.get().timers.at(index).every_ms
+  while !halt.get().load() {
+    if now_ms() < due {
+      time.sleep(time.millis(10))
+      continue
+    }
+    let mine = site.clone()
+    match recover.run(move || tick(mine, index)) {
+      Some(problem) => { print("yarrow: a timed job failed: {problem.message}") }
+      None => {}
+    }
+    due = now_ms() + site.get().timers.at(index).every_ms
+  }
+  return 0
+}
+
 /// Serves on a listener the caller opened, as a test does on port 0, until `stop` is requested.
 pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop) {
   var limits = server.config()
   limits.workers = site.max_streams + 8
   limits.max_body = site.largest
   let count = site.task_workers
+  let timed = site.timers.len()
   let shared = Shared.new(move site)
   let halt = Shared.new(Atomic<Bool>.new(false))
   scope {
@@ -1885,6 +2000,12 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
       let owner = i
       hands.push(spawn move || task_worker(move mine, move done, owner))
     }
+    for i in 0..timed {
+      let mine = shared.clone()
+      let done = halt.clone()
+      let index = i
+      hands.push(spawn move || timer_loop(move mine, move done, index))
+    }
     let _ = server.serve(listener, shared.clone(), limits, stop)
     halt.get().store(true)
     while !hands.is_empty() {
@@ -1892,6 +2013,35 @@ pub fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, 
       let _ = hand.join()
     }
   }
+}
+
+// the files of `from` under `to`, as `assets` serves them: no names starting with a dot, no links
+fn copy_folder(from: view String, to: view String, written: mut List<String>) -> Result<Bool, String> {
+  let entries = match fs.read_dir_entries(from) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err("cannot read {from}: {problem.message}") }
+  }
+  match fs.create_dir_all(to) {
+    Ok(_) => {}
+    Err(problem) => { return Err("cannot make {to}: {problem.message}") }
+  }
+  for i in 0..entries.len() {
+    let name = entries.at(i).name.clone()
+    if name.starts_with(".") { continue }
+    let source = "{from}/{name}"
+    let target = "{to}/{name}"
+    match entries.at(i).kind {
+      Dir => { copy_folder(source, target, written)? }
+      File => {
+        match fs.copy(source, target) {
+          Ok(_) => { written.push(move target) }
+          Err(problem) => { return Err("cannot write {target}: {problem.message}") }
+        }
+      }
+      _ => {}
+    }
+  }
+  return Ok(true)
 }
 
 /// Writes a static copy of the pages that need no server: those with a plain path, no guard and no live updates, each
@@ -1921,6 +2071,9 @@ pub fn export<S: Clone + State>(app: view App<S>, directory: view String) -> Res
   match app.routes.lost {
     Some(page) => { written.push(write_page(app, page, "/404", directory, "{directory}/404.html")?) }
     None => {}
+  }
+  for i in 0..app.folders.len() {
+    copy_folder(app.folders.at(i).1, "{directory}{app.folders.at(i).0}", written)?
   }
   return Ok(move written)
 }

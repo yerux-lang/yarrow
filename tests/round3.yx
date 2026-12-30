@@ -1,0 +1,148 @@
+// The favicon, the connection banner, what `visited` sees, other addresses, timed jobs, small widgets and export.
+import testing
+import ui
+import widgets
+import yarrow
+import std.fs
+import std.http.server
+import std.process
+
+struct State { agent: String, hits: Int }
+
+derive Clone for State
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("agent {state.agent}"))
+  var values = List<Int>.new()
+  values.push(1)
+  values.push(2)
+  screen.append(widgets.line_chart("Sales </title>", values))
+  screen.append(ui.element("title", "of a drawing"))
+  screen.append(ui.button("Pay", "pay", ""))
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.hits = self.hits + 1
+    return Ok(true)
+  }
+
+  fn visited(mut self, page: view String, request: view server.Request) -> Result<Bool, String> {
+    match server.header(request, "user-agent") {
+      Some(value) => {
+        self.agent = move value
+        return Ok(true)
+      }
+      None => { return Ok(false) }
+    }
+  }
+
+  fn effects(view self, page: view String, event: view yarrow.Event) -> List<yarrow.Effect> {
+    var out = List<yarrow.Effect>.new()
+    out.push(yarrow.Effect.Visit(String.from("https://pay.example/a?b=1")))
+    out.push(yarrow.Effect.Visit(String.from("javascript:alert(1)")))
+    out.push(yarrow.Effect.Open(String.from("data:text/html,x")))
+    out.push(yarrow.Effect.Open(String.from("http://help.example")))
+    return move out
+  }
+}
+
+fn start() -> State { return State { agent: String.new(), hits: 0 } }
+
+fn site() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home)
+  return yarrow.app(move routes, start, String.from(KEY)).unwrap()
+}
+
+fn count(text: view String, part: view String) -> Int {
+  return text.split(part).len() - 1
+}
+
+test "the favicon goes in the head only" {
+  var app = site()
+  assert(app.favicon("/icon.png"))
+  let client = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(count(page.body, "rel=\"icon\"") == 1)
+  assert(page.body.contains("<title>Home</title><link rel=\"icon\" href=\"/icon.png\">"))
+}
+
+test "a page has its connection banner, with the words of the application" {
+  let client = server.test_client(site())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(page.body.contains("<p id=\"rx-offline\" role=\"alert\" hidden>Connection lost. Trying again...</p>"))
+  var spanish = site()
+  spanish.connection_message("Sin conexión")
+  let other = testing.open(server.test_client(move spanish), visitor, "/")
+  assert(other.body.contains("hidden>Sin conexión</p>"))
+  var silent = site()
+  silent.connection_message("")
+  assert(!testing.open(server.test_client(move silent), visitor, "/").body.contains("<p id=\"rx-offline\""))
+}
+
+test "the state learns who opened the page" {
+  let client = server.test_client(site())
+  let first = client.request("GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe-1\r\n\r\n").unwrap()
+  assert(first.body.contains("agent probe-1"))
+  var visitor = testing.browser()
+  let opened = testing.open(client, visitor, "/")
+  assert(!opened.body.contains("probe"))
+  let again = client.request("GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe-2\r\nCookie: {testing.cookies(visitor)}\r\n\r\n").unwrap()
+  assert(again.body.contains("agent probe-2"))
+  // what was seen stays in the session
+  assert(testing.open(client, visitor, "/").body.contains("agent probe-2"))
+}
+
+test "only addresses of the web are visited or opened" {
+  let client = server.test_client(site())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  let answer = testing.send(client, visitor, "/", "click", "pay", "")
+  assert(testing.header(answer, "X-Yarrow-Do").eq("visit=https%3A%2F%2Fpay.example%2Fa%3Fb%3D1&open=http%3A%2F%2Fhelp.example"))
+}
+
+fn feed(state: view State, lines: view List<String>) -> ui.Node {
+  return ui.paragraph("feed {lines.join(",")}")
+}
+
+test "a timed job gets a state and reaches the live pages" {
+  var routes = yarrow.pages<State>()
+  let added = routes.live("/feed", "Feed", feed)
+  var app = yarrow.app(move routes, start, String.from(KEY)).unwrap()
+  app.live_for(0)
+  assert(!app.every(1, |state: view State, hub: yarrow.Hub| {}))
+  assert(app.every(1000, |state: view State, hub: yarrow.Hub| { hub.publish("/feed", "tick {state.hits}") }))
+  assert(yarrow.run_timers(app) == 1)
+  let client = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/feed")
+  assert(page.body.contains("feed tick 0"))
+}
+
+test "spinner, avatar and skeleton" {
+  assert(ui.render(widgets.spinner("Loading")).contains("aria-label=\"Loading\""))
+  assert(ui.render(widgets.avatar("  Ana María Ñúñez ")).contains(">AÑ</span>"))
+  assert(ui.render(widgets.avatar("zoe")).contains(">z</span>"))
+  assert(count(ui.render(widgets.skeleton(3)), "<span") == 3)
+}
+
+test "export copies the folders of assets" {
+  let work = "/tmp/yarrow-export-{process.id()}"
+  assert(fs.create_dir_all("{work}/source/img").is_ok())
+  assert(fs.write("{work}/source/img/a.txt", "picture").is_ok())
+  assert(fs.write("{work}/source/.secret", "no").is_ok())
+  var app = site()
+  assert(app.assets("/assets", "{work}/source").is_ok())
+  let written = yarrow.export(app, "{work}/out").unwrap()
+  assert(written.len() == 2)
+  assert(fs.read_to_string("{work}/out/assets/img/a.txt").unwrap().eq("picture"))
+  assert(!fs.exists("{work}/out/assets/.secret"))
+  assert(fs.remove_dir_all(work).is_ok())
+}
