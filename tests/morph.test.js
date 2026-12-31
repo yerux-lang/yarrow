@@ -1,7 +1,7 @@
 // The keyed diff of src/client.js on a small stand-in for the DOM. Run with `node tests/morph.test.js`.
 'use strict';
 const assert = require('assert');
-const { morph } = require('../src/client.js');
+const { morph, wantedRow } = require('../src/client.js');
 
 class Node {
   constructor(name, attributes = {}, children = [], text = '') {
@@ -281,4 +281,18 @@ console.log('effects: what the server asks of the browser, confirmation and once
   assert.strictEqual(field.value, 'new text');
   assert.deepStrictEqual(done, [['toast', 'a'], ['alert', 'b'], ['call', 'c', 'd']]);
   console.log('newer events: keys, throttle, pointer, mount and unmount, effects');
+}
+
+// a windowed sheet asks for rows only when some in sight were not drawn
+{
+  const box = (scrollTop, first) => ({
+    scrollTop, clientHeight: 360,
+    getAttribute: name => ({ 'data-rx-row': '36', 'data-rx-first': String(first), 'data-rx-count': '40', 'data-rx-total': '1000' })[name]
+  });
+  assert.strictEqual(wantedRow(box(0, 0)), null);
+  assert.strictEqual(wantedRow(box(30 * 36, 0)), null);
+  assert.strictEqual(wantedRow(box(31 * 36, 0)), 31);
+  assert.strictEqual(wantedRow(box(5 * 36, 20)), 5);
+  assert.strictEqual(wantedRow(box(999999, 960)), null);
+  console.log('windowed sheet: asks for the rows in sight');
 }

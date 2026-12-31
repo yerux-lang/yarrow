@@ -1,4 +1,5 @@
 // yarrow.widgets: ready-made pieces built from `ui.element`. What they show is escaped.
+import std.text as strings
 import ui
 import std.time
 
@@ -453,15 +454,114 @@ fn glyph(name: view String) -> String {
   if name.eq("arrow-left") { return String.from("M20 12H4M10 6l-6 6 6 6") }
   if name.eq("info") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 11v6M12 7.5v.5") }
   if name.eq("warning") { return String.from("M12 3l10 18H2zM12 10v5M12 18v.5") }
+  if name.eq("chevron-up") { return String.from("M6 15l6-6 6 6") }
+  if name.eq("chevron-down") { return String.from("M6 9l6 6 6-6") }
+  if name.eq("chevron-left") { return String.from("M15 6l-6 6 6 6") }
+  if name.eq("chevron-right") { return String.from("M9 6l6 6-6 6") }
+  if name.eq("arrow-up") { return String.from("M12 20V4M6 10l6-6 6 6") }
+  if name.eq("arrow-down") { return String.from("M12 4v16M6 14l6 6 6-6") }
+  if name.eq("refresh") { return String.from("M20 11a8 8 0 0 0-14-5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4") }
+  if name.eq("undo") { return String.from("M9 7L4 12l5 5M4 12h10a6 6 0 0 1 6 6") }
+  if name.eq("redo") { return String.from("M15 7l5 5-5 5M20 12H10a6 6 0 0 0-6 6") }
+  if name.eq("external") { return String.from("M14 4h6v6M20 4l-9 9M10 6H5v13h13v-5") }
+  if name.eq("download") { return String.from("M12 3v12M7 10l5 5 5-5M4 20h16") }
+  if name.eq("upload") { return String.from("M12 15V3M7 8l5-5 5 5M4 20h16") }
+  if name.eq("copy") { return String.from("M9 9h11v11H9zM15 9V4H4v11h5") }
+  if name.eq("save") { return String.from("M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6") }
+  if name.eq("print") { return String.from("M7 8V3h10v5M7 18H4V9h16v9h-3M7 14h10v7H7z") }
+  if name.eq("file") { return String.from("M6 3h8l4 4v14H6zM14 3v4h4") }
+  if name.eq("folder") { return String.from("M3 6h6l2 2h10v11H3z") }
+  if name.eq("image") { return String.from("M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9a1 1 0 1 0 .01 0") }
+  if name.eq("mail") { return String.from("M3 6h18v12H3zM3 7l9 7 9-7") }
+  if name.eq("phone") { return String.from("M5 4h4l2 5-2 1a12 12 0 0 0 5 5l1-2 5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2") }
+  if name.eq("bell") { return String.from("M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4") }
+  if name.eq("chat") { return String.from("M4 5h16v11H9l-5 4z") }
+  if name.eq("send") { return String.from("M3 11l18-8-8 18-2-8z") }
+  if name.eq("calendar") { return String.from("M4 6h16v14H4zM4 10h16M8 3v5M16 3v5") }
+  if name.eq("clock") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 7v5l4 2") }
+  if name.eq("pin") { return String.from("M12 21s7-6 7-11a7 7 0 0 0-14 0c0 5 7 11 7 11zM12 8a2 2 0 1 0 .01 0") }
+  if name.eq("globe") { return String.from("M12 3a9 9 0 1 0 .01 0zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18") }
+  if name.eq("link") { return String.from("M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1") }
+  if name.eq("lock") { return String.from("M6 11h12v10H6zM9 11V7a3 3 0 0 1 6 0v4") }
+  if name.eq("unlock") { return String.from("M6 11h12v10H6zM9 11V7a3 3 0 0 1 6-1") }
+  if name.eq("key") { return String.from("M8 11a4 4 0 1 0 .01 0zM11 13l8-8M16 8l3 3") }
+  if name.eq("eye") { return String.from("M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 .01 0") }
+  if name.eq("eye-off") { return String.from("M3 3l18 18M10 5a10 10 0 0 1 12 7l-3 4M6 7a17 17 0 0 0-4 5s4 7 10 7l4-1") }
+  if name.eq("users") { return String.from("M9 5a3.5 3.5 0 1 0 .01 0zM2 20c0-4 3-6 7-6s7 2 7 6M16 6a3 3 0 0 1 0 6M18 14c3 1 4 3 4 6") }
+  if name.eq("settings") { return String.from("M12 9a3 3 0 1 0 .01 0zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2") }
+  if name.eq("filter") { return String.from("M3 5h18l-7 8v6l-4-2v-4z") }
+  if name.eq("sort") { return String.from("M8 4v16M4 8l4-4 4 4M16 20V4M12 16l4 4 4-4") }
+  if name.eq("list") { return String.from("M9 6h11M9 12h11M9 18h11M4 6h1M4 12h1M4 18h1") }
+  if name.eq("grid") { return String.from("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z") }
+  if name.eq("chart") { return String.from("M4 4v16h16M8 16v-4M12 16V8M16 16v-6") }
+  if name.eq("database") { return String.from("M4 6c0-4 16-4 16 0s-16 4-16 0v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0") }
+  if name.eq("code") { return String.from("M9 7l-5 5 5 5M15 7l5 5-5 5") }
+  if name.eq("terminal") { return String.from("M4 5h16v14H4zM7 9l3 3-3 3M13 15h4") }
+  if name.eq("heart") { return String.from("M12 20S3 14 3 8.5A4.5 4.5 0 0 1 12 6a4.5 4.5 0 0 1 9 2.5C21 14 12 20 12 20z") }
+  if name.eq("bookmark") { return String.from("M6 3h12v18l-6-4-6 4z") }
+  if name.eq("tag") { return String.from("M3 3h8l10 10-8 8L3 11zM7.5 7.5v.01") }
+  if name.eq("flag") { return String.from("M5 21V4h12l-2 4 2 4H5") }
+  if name.eq("cart") { return String.from("M3 4h2l2 11h11l2-8H6M9 20v.01M17 20v.01") }
+  if name.eq("card") { return String.from("M3 6h18v12H3zM3 10h18M7 15h3") }
+  if name.eq("gift") { return String.from("M4 11h16v10H4zM3 7h18v4H3zM12 7v14M12 7C8 7 6 3 9 3s3 4 3 4 0-4 3-4 1 4-3 4") }
+  if name.eq("help") { return String.from("M12 3a9 9 0 1 0 .01 0zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-1 .4-1 1.2-1 2.2M12 17v.5") }
+  if name.eq("check-circle") { return String.from("M12 3a9 9 0 1 0 .01 0zM8 12l3 3 5-6") }
+  if name.eq("cross-circle") { return String.from("M12 3a9 9 0 1 0 .01 0zM9 9l6 6M15 9l-6 6") }
+  if name.eq("sun") { return String.from("M12 8a4 4 0 1 0 .01 0zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5") }
+  if name.eq("moon") { return String.from("M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z") }
+  if name.eq("play") { return String.from("M7 4l13 8-13 8z") }
+  if name.eq("pause") { return String.from("M8 5v14M16 5v14") }
+  if name.eq("stop") { return String.from("M6 6h12v12H6z") }
+  if name.eq("camera") { return String.from("M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 .01 0") }
+  if name.eq("mic") { return String.from("M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3") }
+  if name.eq("power") { return String.from("M12 3v9M7 6a8 8 0 1 0 10 0") }
+  if name.eq("logout") { return String.from("M14 4H5v16h9M10 12h11M17 8l4 4-4 4") }
+  if name.eq("login") { return String.from("M10 4h9v16h-9M3 12h11M10 8l4 4-4 4") }
+  if name.eq("dots") { return String.from("M5 12v.01M12 12v.01M19 12v.01") }
+  if name.eq("bolt") { return String.from("M13 2L4 14h7l-1 8 9-12h-7z") }
+  if name.eq("shield") { return String.from("M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z") }
+  if name.eq("truck") { return String.from("M2 6h12v11H2zM14 10h4l4 4v3h-8M6 17v.01M18 17v.01") }
+  if name.eq("inbox") { return String.from("M4 5h16l2 8v6H2v-6zM2 13h6l1 3h6l1-3h6") }
+  if name.eq("archive") { return String.from("M3 4h18v4H3zM5 8v12h14V8M10 12h4") }
+  if name.eq("maximize") { return String.from("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5") }
+  if name.eq("minimize") { return String.from("M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5") }
+  if name.eq("zoom-in") { return String.from("M10 4a6 6 0 1 0 .01 0zM15 15l5 5M7 10h6M10 7v6") }
+  if name.eq("zoom-out") { return String.from("M10 4a6 6 0 1 0 .01 0zM15 15l5 5M7 10h6") }
+  if name.eq("sliders") { return String.from("M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4") }
+  if name.eq("paperclip") { return String.from("M19 11l-7 7a5 5 0 0 1-7-7l8-8a3 3 0 0 1 5 5l-8 8a1 1 0 0 1-2-2l7-7") }
+  if name.eq("map") { return String.from("M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14") }
+  if name.eq("cloud") { return String.from("M7 19a5 5 0 0 1 0-10 6 6 0 0 1 11 2 4 4 0 0 1 0 8z") }
+  if name.eq("wifi") { return String.from("M2 9a15 15 0 0 1 20 0M5 13a10 10 0 0 1 14 0M9 17a4 4 0 0 1 6 0M12 20v.01") }
+  if name.eq("battery") { return String.from("M3 8h16v8H3zM21 11v2M6 11v2M9 11v2") }
+  if name.eq("building") { return String.from("M5 21V3h14v18M3 21h18M9 7h1M14 7h1M9 11h1M14 11h1M10 21v-4h4v4") }
+  if name.eq("briefcase") { return String.from("M3 8h18v12H3zM9 8V4h6v4M3 13h18") }
+  if name.eq("book") { return String.from("M4 5c3-2 6-1 8 1 2-2 5-3 8-1v14c-3-2-6-1-8 1-2-2-5-3-8-1zM12 6v14") }
+  if name.eq("graduation") { return String.from("M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6") }
+  if name.eq("wrench") { return String.from("M14 7a5 5 0 0 1 6-3l-3 3 1 2 2 1 3-3a5 5 0 0 1-7 6l-9 8-3-3 8-9a5 5 0 0 1 2-2") }
+  if name.eq("bug") { return String.from("M8 9h8v6a4 4 0 0 1-8 0zM9 9V7a3 3 0 0 1 6 0v2M4 8l4 3M20 8l-4 3M3 14h5M16 14h5M5 20l4-3M19 20l-4-3") }
+  if name.eq("percent") { return String.from("M19 5L5 19M7 5a2 2 0 1 0 .01 0zM17 15a2 2 0 1 0 .01 0z") }
+  if name.eq("hash") { return String.from("M9 3L7 21M17 3l-2 18M4 9h17M3 15h17") }
   if name.eq("star") { return String.from("M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8 6.1 21l1.2-6.5L2.5 9.9 9.1 9z") }
   return String.new()
 }
 
-/// A small icon as inline SVG that takes the colour of the text around it. `name` is one of check, cross, plus,
-/// minus, search, menu, user, trash, edit, home, arrow-right, arrow-left, info, warning, star; any other gives an
-/// empty span. With a `description` it is read by screen readers; with "" it is decoration and hidden from them.
+/// The names `icon` knows.
+pub fn icon_names() -> List<String> {
+  var out = List<String>.new()
+  let every = String.from("check cross plus minus search menu user trash edit home arrow-right arrow-left info warning star chevron-up chevron-down chevron-left chevron-right arrow-up arrow-down refresh undo redo external download upload copy save print file folder image mail phone bell chat send calendar clock pin globe link lock unlock key eye eye-off users settings filter sort list grid chart database code terminal heart bookmark tag flag cart card gift help check-circle cross-circle sun moon play pause stop camera mic power logout login dots bolt shield truck inbox archive maximize minimize zoom-in zoom-out sliders paperclip map cloud wifi battery building briefcase book graduation wrench bug percent hash").split(" ")
+  for i in 0..every.len() { out.push(String.from(every.at(i))) }
+  return move out
+}
+
+/// A small icon as inline SVG that takes the colour of the text around it. `name` is one of `icon_names`; any
+/// other gives an empty span. With a `description` it is read by screen readers; with "" it is decoration and
+/// hidden from them.
 pub fn icon(name: view String, description: view String) -> ui.Node {
-  let shape = glyph(name)
+  return shaped_icon(glyph(name), description)
+}
+
+/// As `icon`, of a drawing of yours: the `d` of an SVG path on a 24 by 24 square, drawn as a line.
+pub fn shaped_icon(shape: view String, description: view String) -> ui.Node {
   if shape.is_empty() { return classed("span", "", "rx-icon") }
   var out = classed("svg", "", "rx-icon")
   out.set("viewbox", "0 0 24 24")
@@ -838,6 +938,259 @@ pub fn edited(action: view String, sent: view String) -> Option<(Int, String)> {
   var column = 0
   if !String.from(rest.slice(0, colon)).parse_int(column) || column < 1 { return None }
   return Some((column, String.from(rest.slice(colon + 1, rest.len()))))
+}
+
+// ---- a sheet of typed cells
+
+/// What a column of a `sheet` holds, and with what it is edited.
+pub enum Cell {
+  Text,
+  Integer,
+  Number,
+  /// a box; its value is "on" or ""
+  Toggle,
+  /// one of these
+  Choice(List<String>),
+  /// shown, not edited
+  Fixed,
+}
+
+derive Clone for Cell
+
+/// Whether `value`, as the browser sent it, is one a column of this kind takes. An empty text is taken by every
+/// kind that can be edited, as "nothing": refuse it yourself where a value is needed.
+pub fn accepts(cell: view Cell, value: view String) -> Bool {
+  match cell {
+    Text => { return true }
+    Integer => {
+      var n = 0
+      return value.is_empty() || value.parse_int(n)
+    }
+    Number => {
+      if value.is_empty() { return true }
+      match strings.parse_float(value) {
+        Ok(x) => { return x.is_finite() }
+        Err(_) => { return false }
+      }
+    }
+    Toggle => { return value.is_empty() || value.eq("on") }
+    Choice(choices) => { return value.is_empty() || choices.contains(value) }
+    Fixed => { return false }
+  }
+}
+
+/// A table of typed cells, with rows that can be picked and, for long lists, only the rows in sight drawn.
+pub struct Sheet {
+  action: String,
+  headers: List<String>,
+  cells: List<Cell>,
+  picks: Bool,
+  picked: List<String>,
+  /// the place of the first row given to `draw` among all, and how many there are; -1 for all of them
+  first: Int,
+  total: Int,
+  tall: Int,
+}
+
+/// A sheet named `action`, whose first column is the key of each row. Every other column holds text until
+/// `column` says otherwise.
+pub fn sheet(action: view String, headers: view List<String>) -> Sheet {
+  var cells = List<Cell>.new()
+  for i in 0..headers.len() { cells.push(Cell.Text) }
+  return Sheet {
+    action: action.clone(), headers: headers.clone(), cells: move cells, picks: false, picked: List<String>.new(),
+    first: 0, total: -1, tall: 0
+  }
+}
+
+/// How high a row of a windowed sheet is, in pixels.
+const ROW: Int = 36
+
+/// How many rows a sheet draws at most.
+const MOST_ROWS: Int = 500
+
+impl Sheet {
+  /// What column `at` (from 1; 0 is the key) holds. False for a column there is not.
+  fn column(mut self, at: Int, cell: Cell) -> Bool {
+    if at < 1 || at >= self.cells.len() { return false }
+    self.cells[at] = move cell
+    return true
+  }
+
+  /// A box on each row and one for all, with those of `picked` marked.
+  fn select(mut self, picked: view List<String>) {
+    self.picks = true
+    self.picked = picked.clone()
+  }
+
+  /// For a list of `total` rows, of which `draw` gets those from `first`: the sheet takes `height` pixels, can be
+  /// scrolled over all of them, and asks for others (`Scroll`) as they come into sight. Give it as many rows as
+  /// fill the height and some more, as 3 times that.
+  fn window(mut self, first: Int, total: Int, height: Int) {
+    self.first = if first < 0 { 0 } else { first }
+    self.total = if total < 0 { 0 } else { total }
+    self.tall = if height < 120 { 120 } else { height }
+  }
+
+  fn draw(view self, rows: view List<List<String>>) -> ui.Node {
+    var head = ui.element("tr", "")
+    if self.picks {
+      var all = ui.element("input", "")
+      all.set("type", "checkbox")
+      all.set("name", "{self.action}:all")
+      all.set("aria-label", "Select all")
+      var every = rows.len() > 0
+      for r in 0..rows.len() {
+        if rows.at(r).len() > 0 && !self.picked.contains(rows.at(r).at(0)) { every = false }
+      }
+      if every { all.set("checked", "checked") }
+      all.on_change("{self.action}:all")
+      var cell = ui.element("th", "")
+      cell.append(move all)
+      head.append(move cell)
+    }
+    for i in 0..self.headers.len() { head.append(ui.element("th", self.headers.at(i))) }
+    var top = ui.element("thead", "")
+    top.append(move head)
+    var body = ui.element("tbody", "")
+    let width = self.headers.len() + if self.picks { 1 } else { 0 }
+    let windowed = self.total >= 0
+    let count = if rows.len() > MOST_ROWS { MOST_ROWS } else { rows.len() }
+    if windowed { body.append(gap("rx-before", self.first, width)) }
+    for r in 0..count {
+      if rows.at(r).len() == 0 { continue }
+      body.append(self.line(rows.at(r)))
+    }
+    if windowed { body.append(gap("rx-after", self.total - self.first - count, width)) }
+    var table = classed("table", "", "rx-grid-edit")
+    table.append(move top)
+    table.append(move body)
+    if !windowed { return move table }
+    var out = classed("div", "", "rx-window")
+    out.styled(ui.props("rx-window", "height:{self.tall}px"))
+    // what the page script reads to know which rows it has
+    out.rows_window("{self.action}:rows", ROW, self.first, count, self.total)
+    out.append(move table)
+    return move out
+  }
+
+  fn line(view self, row: view List<String>) -> ui.Node {
+    let key = row.at(0).clone()
+    var line = ui.element("tr", "")
+    line.keyed(key)
+    if self.picks {
+      var box = ui.element("input", "")
+      box.set("type", "checkbox")
+      box.set("name", "{self.action}:pick:{key}")
+      box.set("aria-label", "Select {key}")
+      if self.picked.contains(key) { box.set("checked", "checked") }
+      box.on_change("{self.action}:pick:{key}")
+      var cell = ui.element("td", "")
+      cell.append(move box)
+      line.append(move cell)
+    }
+    line.append(ui.element("td", key))
+    for c in 1..row.len() {
+      var cell = ui.element("td", "")
+      let kind = if c < self.cells.len() { self.cells.at(c).clone() } else { Cell.Fixed }
+      let name = "{self.action}:{c}:{key}"
+      let label = if c < self.headers.len() { "{self.headers.at(c)} {key}" } else { key.clone() }
+      let value = row.at(c).clone()
+      match kind {
+        Fixed => { cell.append(ui.text(value)) }
+        Choice(choices) => {
+          var list = ui.element("select", "")
+          list.set("name", name)
+          list.set("aria-label", label)
+          if !choices.contains(value) {
+            var blank = ui.element("option", value)
+            blank.set("value", value)
+            blank.set("selected", "selected")
+            list.append(move blank)
+          }
+          for i in 0..choices.len() {
+            var option = ui.element("option", choices.at(i))
+            option.set("value", choices.at(i))
+            if choices.at(i).eq(value) { option.set("selected", "selected") }
+            list.append(move option)
+          }
+          list.on_change(name)
+          cell.append(move list)
+        }
+        _ => {
+          var input = ui.element("input", "")
+          match kind {
+            Integer => {
+              input.set("type", "number")
+              input.set("step", "1")
+            }
+            Number => {
+              input.set("type", "number")
+              input.set("step", "any")
+            }
+            Toggle => {
+              input.set("type", "checkbox")
+              if value.eq("on") { input.set("checked", "checked") }
+            }
+            _ => {}
+          }
+          input.set("name", name)
+          match kind {
+            Toggle => {}
+            _ => { input.set("value", value) }
+          }
+          input.set("aria-label", label)
+          input.on_change(name)
+          cell.append(move input)
+        }
+      }
+      line.append(move cell)
+    }
+    return move line
+  }
+}
+
+// the room of the rows that are not drawn
+fn gap(key: view String, rows: Int, width: Int) -> ui.Node {
+  var line = ui.element("tr", "")
+  line.keyed(key)
+  var cell = ui.element("td", "")
+  cell.set("colspan", "{width}")
+  let room = if rows > 0 { rows * ROW } else { 0 }
+  cell.styled(ui.props("rx-gap", "height:{room}px"))
+  line.append(move cell)
+  return move line
+}
+
+/// What a `sheet` asks for.
+pub enum SheetEvent {
+  /// a cell changed: column (from 1), key of the row, new value
+  Edit(Int, String, String),
+  /// a row was picked or left
+  Pick(String, Bool),
+  /// the box for all the rows drawn
+  PickAll(Bool),
+  /// the visitor scrolled to this row: give `window` the rows around it
+  Scroll(Int),
+}
+
+/// For the event of a `sheet` named `action`, its `action` and `value`; None for any other. Keys, columns and
+/// values are whatever the browser sent: check that they exist and may be changed (`accepts`).
+pub fn sheet_event(action: view String, sent: view String, value: view String) -> Option<SheetEvent> {
+  if sent.eq("{action}:all") { return Some(SheetEvent.PickAll(value.eq("on"))) }
+  if sent.eq("{action}:rows") {
+    var row = 0
+    if !value.parse_int(row) || row < 0 { return None }
+    return Some(SheetEvent.Scroll(row))
+  }
+  let prefix = "{action}:pick:"
+  if sent.starts_with(prefix) {
+    return Some(SheetEvent.Pick(String.from(sent.slice(prefix.len(), sent.len())), value.eq("on")))
+  }
+  match edited(action, sent) {
+    Some(found) => { return Some(SheetEvent.Edit(found.0, found.1.clone(), value.clone())) }
+    None => { return None }
+  }
 }
 
 // ---- media

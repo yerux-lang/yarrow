@@ -188,7 +188,10 @@ test "a number turns real and a column left over is dropped when asked" {
   assert(second.at(0).get(db, id).unwrap().unwrap().float("price") == 12.0)
   assert(models.command(db, second, "{dir}/m", words("makemigrations")) == 0)
   assert(!fs.exists("{dir}/m/0003_change.sql"))
-  assert(models.command(db, first, "{dir}/m", words("makemigrations back")) == 1)
+  // back to a whole number: written, and run because what is there has no decimals
+  assert(models.command(db, first, "{dir}/m", words("makemigrations back")) == 0)
+  assert(models.command(db, first, "{dir}/m", words("migrate")) == 0)
+  assert(first.at(0).get(db, id).unwrap().unwrap().int("price") == 12)
 }
 
 fn words(line: view String) -> List<String> {

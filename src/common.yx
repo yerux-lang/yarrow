@@ -1,0 +1,31 @@
+// A value all visitors see: written from any session, read by every view. Give it to the states through the seed of
+// `yarrow.app_from` (keep a clone in a field), and `App.follow` it so that live pages are drawn again.
+
+/// A clone is another handle to the same value.
+pub struct Common<T> { value: Shared<Locked<T>>, moved: Shared<Atomic<Int>> }
+
+pub fn common<T>(value: T) -> Common<T> {
+  return Common<T> { value: Shared.new(Locked.new(move value)), moved: Shared.new(Atomic<Int>.new(0)) }
+}
+
+impl<T> Common<T> {
+  /// What `look` makes of the value. Keep it short, and do not read or write this value inside it.
+  fn read<R>(view self, look: view fn(view T) -> R) -> R {
+    return self.value.get().with(|held| { return look(held) })
+  }
+
+  /// Changes the value. Live pages that follow it are drawn again. Write in `State.committed` or in a job, not in
+  /// `update`, which may run again when another event got there first.
+  fn write<R>(view self, change: view fn(mut T) -> R) -> R {
+    let out = self.value.get().with(|held| { return change(held) })
+    self.moved.get().add(1)
+    return move out
+  }
+
+  /// How many times it was written, as `App.follow` watches it.
+  fn beat(view self) -> Shared<Atomic<Int>> { return self.moved.clone() }
+}
+
+impl<T> Clone for Common<T> {
+  fn clone(view self) -> Common<T> { return Common<T> { value: self.value.clone(), moved: self.moved.clone() } }
+}

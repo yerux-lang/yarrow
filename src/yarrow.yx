@@ -4,6 +4,7 @@ import deploy
 import devserver
 import scaffold
 import ui
+import common
 import std.crypto
 import std.env
 import std.fs
@@ -258,6 +259,9 @@ pub enum Effect {
   /// hand a name and a value to the script of the application (`App.script`): it listens for the window event
   /// `yarrow:call` and reads `event.detail.name` and `event.detail.value`
   Call(String, String),
+  /// once the answer is shown, send this action as a click: a handler that shows what it has so far and goes on
+  /// in the next event. A page sends at most 100 in a row
+  Run(String),
 }
 
 const MAX_EFFECTS: Int = 4096
@@ -444,6 +448,57 @@ struct Feed { version: Int, lines: List<String> }
 /// What live pages show to everyone. A clone of it can be given to a thread that produces data.
 pub struct Hub { feeds: Shared<Locked<Map<String, Feed>>> }
 
+/// What a plugin brings to an application: it fills this in `install`, and `App.plug` adds it.
+pub struct Extension {
+  metas: List<(String, String)>,
+  links: List<(String, String)>,
+  sheets: List<String>,
+  scripts: List<String>,
+  styles: String,
+  folders: List<(String, String)>,
+  routes: List<Endpoint>,
+  guards: List<shared fn(view server.Request) -> Option<server.Response>>,
+  finishers: List<shared fn(view server.Request, mut server.Response)>,
+}
+
+fn extension() -> Extension {
+  return Extension {
+    metas: List<(String, String)>.new(), links: List<(String, String)>.new(), sheets: List<String>.new(),
+    scripts: List<String>.new(), styles: String.new(), folders: List<(String, String)>.new(),
+    routes: List<Endpoint>.new(), guards: List<shared fn(view server.Request) -> Option<server.Response>>.new(),
+    finishers: List<shared fn(view server.Request, mut server.Response)>.new()
+  }
+}
+
+impl Extension {
+  /// As `App.meta`.
+  fn meta(mut self, name: view String, content: view String) { self.metas.push((name.clone(), content.clone())) }
+  /// As `App.link_tag`.
+  fn link_tag(mut self, rel: view String, href: view String) { self.links.push((rel.clone(), href.clone())) }
+  /// As `App.stylesheet`.
+  fn stylesheet(mut self, path: view String) { self.sheets.push(path.clone()) }
+  /// As `App.script`.
+  fn script(mut self, path: view String) { self.scripts.push(path.clone()) }
+  /// Style rules added after those of the application (`App.use_styles`).
+  fn styles(mut self, css: view String) { self.styles.push_str(css) }
+  /// As `App.assets`.
+  fn assets(mut self, prefix: view String, folder: view String) { self.folders.push((prefix.clone(), folder.clone())) }
+  /// As `App.api`.
+  fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) {
+    self.routes.push(Endpoint { method: method.clone(), pattern: pattern.clone(), handler: move handler })
+  }
+  /// As `App.before`.
+  fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>) { self.guards.push(move guard) }
+  /// As `App.after`.
+  fn after(mut self, finish: shared fn(view server.Request, mut server.Response)) { self.finishers.push(move finish) }
+}
+
+/// Something that adds to an application under a name, to be shared by several of them.
+pub trait Plugin {
+  fn name(view self) -> String
+  fn install(view self, parts: mut Extension) -> Result<Bool, String>
+}
+
 pub struct App<S> {
   routes: Pages<S>,
   start: Start<S>,
@@ -507,6 +562,10 @@ pub struct App<S> {
   sheets: Bool,
   /// whether `video` and `audio` may come from `https://`
   media: Bool,
+  /// the plugins added, by name
+  plugged: List<String>,
+  /// the beats of the values the pages share: live pages are drawn again when one moves
+  beats: List<Shared<Atomic<Int>>>,
   /// told what a page's script failed at
   browser_report: Option<shared fn(view String)>,
   /// when the last reports of browsers came, to take only so many each minute
@@ -544,7 +603,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
     starts: List<Hook<S>>.new(), stops: List<Hook<S>>.new(), panicked: None, port: 0, host: String.new(), map_of_site: String.new(),
-    extra_head: String.new(), scripts: List<String>.new(), sheets: false, media: false, browser_report: None,
+    extra_head: String.new(), scripts: List<String>.new(), plugged: List<String>.new(), beats: List<Shared<Atomic<Int>>>.new(), sheets: false, media: false, browser_report: None,
     reports: Locked.new(List<Int>.new()),
   })
 }
@@ -686,6 +745,71 @@ impl < S > App<S> {
     self.scripts.push(path.clone())
     return true
   }
+
+  /// Draws the live pages again whenever `shared`, a value of `yarrow.common`, is written.
+  fn follow<T>(mut self, shared: view common.Common<T>) { self.beats.push(shared.beat()) }
+
+  /// Adds what `plugin` brings (tags, styles, scripts, folders, routes, checks of requests), all of it or
+  /// nothing. Err for a plugin of a name already added, or when something it brings is refused.
+  fn plug<P: Plugin>(mut self, plugin: view P) -> Result<Bool, String> {
+    let name = plugin.name()
+    if !token_name(name) { return Err("a plugin's name is letters, digits, `-`, `_`, `.` and `:`") }
+    if self.plugged.contains(name) { return Err("the plugin {name} was added already") }
+    var parts = extension()
+    plugin.install(parts)?
+    let head = self.extra_head.clone()
+    let styles = self.styles.clone()
+    let sheets = self.sheets
+    let scripts = self.scripts.len()
+    let folders = self.folders.len()
+    let apis = self.apis.len()
+    var refused = String.new()
+    for i in 0..parts.metas.len() {
+      if !self.meta(parts.metas.at(i).0, parts.metas.at(i).1) { refused = "the meta {parts.metas.at(i).0}" }
+    }
+    for i in 0..parts.links.len() {
+      if !self.link_tag(parts.links.at(i).0, parts.links.at(i).1) { refused = "the link {parts.links.at(i).1}" }
+    }
+    for i in 0..parts.sheets.len() {
+      if !self.stylesheet(parts.sheets.at(i)) { refused = "the style sheet {parts.sheets.at(i)}" }
+    }
+    for i in 0..parts.scripts.len() {
+      if !self.script(parts.scripts.at(i)) { refused = "the script {parts.scripts.at(i)}" }
+    }
+    if !parts.styles.is_empty() {
+      let both = "{self.styles}{parts.styles}"
+      if !self.use_styles(both) { refused = String.from("its styles") }
+    }
+    for i in 0..parts.folders.len() {
+      match self.assets(parts.folders.at(i).0, parts.folders.at(i).1) {
+        Ok(_) => {}
+        Err(problem) => { refused = move problem }
+      }
+    }
+    for i in 0..parts.routes.len() {
+      let entry = parts.routes.at(i)
+      match self.api(entry.method, entry.pattern, entry.handler.clone()) {
+        Ok(_) => {}
+        Err(problem) => { refused = move problem }
+      }
+    }
+    if !refused.is_empty() {
+      self.extra_head = move head
+      self.styles = move styles
+      self.sheets = sheets
+      while self.scripts.len() > scripts { let gone = self.scripts.remove(self.scripts.len() - 1) }
+      while self.folders.len() > folders { let gone = self.folders.remove(self.folders.len() - 1) }
+      while self.apis.len() > apis { let gone = self.apis.remove(self.apis.len() - 1) }
+      return Err("the plugin {name} was not added: {refused}")
+    }
+    for i in 0..parts.guards.len() { self.guards.push(parts.guards.at(i).clone()) }
+    for i in 0..parts.finishers.len() { self.finishers.push(parts.finishers.at(i).clone()) }
+    self.plugged.push(move name)
+    return Ok(true)
+  }
+
+  /// The names of the plugins added, in order.
+  fn plugins(view self) -> List<String> { return self.plugged.clone() }
 
   /// Let `video` and `audio` come from `https://` addresses (files of `assets` play without this).
   fn allow_media(mut self) { self.media = true }
@@ -1279,6 +1403,13 @@ fn feed_version<S>(app: view App<S>, path: view String) -> Int {
   })
 }
 
+// the sum of the beats of the shared values followed
+fn beaten<S>(app: view App<S>) -> Int {
+  var sum = 0
+  for i in 0..app.beats.len() { sum = sum + app.beats.at(i).get().load() }
+  return sum
+}
+
 fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
   return app.feeds.get().with(|feeds| {
     var out = List<String>.new()
@@ -1296,7 +1427,7 @@ fn document(title: view String, summary: view String, nonce: view String, token:
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} #rx-offline{{position:fixed;top:0;left:0;right:0;margin:0;padding:.5rem;text-align:center;background:#a11432;color:#fff;z-index:20}} .rx-spinner{{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rx-line);border-top-color:var(--rx-accent);border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.2em}} @keyframes rx-turn{{to{{transform:rotate(360deg)}}}} .rx-avatar{{display:inline-flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--rx-soft);border:1px solid var(--rx-line);font-size:.85rem;font-weight:700}} .rx-skeleton{{display:flex;flex-direction:column;gap:.5rem}} .rx-skeleton span{{height:.9rem;border-radius:.3rem;background:var(--rx-line);animation:rx-pulse 1.2s ease-in-out infinite alternate}} .rx-skeleton span:last-child{{width:60%}} @keyframes rx-pulse{{to{{opacity:.4}}}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}} .rx-loading::after{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-left:.4em;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.1em}} #rx-toasts{{position:fixed;right:1rem;bottom:1rem;display:flex;flex-direction:column;gap:.5rem;z-index:30}} #rx-toasts .rx-toast,body>.rx-toast{{position:static}} body>.rx-toast{{position:fixed;left:1rem;bottom:1rem;right:auto;display:flex;gap:.5rem;align-items:center}} .rx-context{{position:fixed;z-index:25;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-context[hidden]{{display:none}} .rx-hover{{position:relative;display:inline-block}} .rx-hover-card{{display:none;position:absolute;left:0;top:100%;z-index:5;min-width:14rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.6rem}} .rx-hover:hover>.rx-hover-card,.rx-hover:focus-within>.rx-hover-card{{display:block}} .rx-segments{{display:inline-flex;border:1px solid var(--rx-line);border-radius:.5rem;overflow:hidden}} .rx-segments label{{margin:0;padding:.3rem .8rem;cursor:pointer}} .rx-segments input{{position:absolute;opacity:0;width:0}} .rx-segments label:has(:checked){{background:var(--rx-accent);color:var(--rx-bg)}} .rx-segments label:has(:focus-visible){{outline:2px solid var(--rx-accent);outline-offset:-2px}} .rx-choice{{display:flex;gap:.6rem;align-items:flex-start;border:1px solid var(--rx-line);border-radius:.6rem;padding:.8rem;cursor:pointer}} .rx-choice:has(:checked){{border-color:var(--rx-accent);background:var(--rx-soft)}} .rx-container{{width:100%;margin:0 auto}} .rx-center{{display:flex;align-items:center;justify-content:center;flex-direction:column}} .rx-scroll{{overflow:auto}} .rx-inset{{overflow:hidden;border-radius:.6rem;border:1px solid var(--rx-line)}} .rx-cols{{display:grid;gap:.75rem;grid-template-columns:repeat(var(--rx-c1),minmax(0,1fr))}} @media (min-width:40rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c2),minmax(0,1fr))}} .rx-narrow-only{{display:none!important}}}} @media (max-width:39.99rem){{.rx-wide-only{{display:none!important}}}} @media (min-width:64rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c3),minmax(0,1fr))}}}} .rx-drop{{border:2px dashed var(--rx-line);border-radius:.6rem;padding:1.5rem;text-align:center}} .rx-tok-k{{color:var(--rx-accent);font-weight:700}} .rx-tok-s{{color:#2f855a}} .rx-tok-c{{opacity:.65;font-style:italic}} .rx-tok-n{{color:#b7791f}} dl.rx-data{{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1rem;margin:0}} dl.rx-data dd{{margin:0}} .rx-grid-edit input{{width:100%;border:0;background:transparent;color:inherit}} .rx-legend{{display:flex;gap:1rem;flex-wrap:wrap;font-size:.85rem}} .rx-legend span::before{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-right:.3em;border-radius:.2em;background:var(--rx-swatch)}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} #rx-offline{{position:fixed;top:0;left:0;right:0;margin:0;padding:.5rem;text-align:center;background:#a11432;color:#fff;z-index:20}} .rx-spinner{{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rx-line);border-top-color:var(--rx-accent);border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.2em}} @keyframes rx-turn{{to{{transform:rotate(360deg)}}}} .rx-avatar{{display:inline-flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--rx-soft);border:1px solid var(--rx-line);font-size:.85rem;font-weight:700}} .rx-skeleton{{display:flex;flex-direction:column;gap:.5rem}} .rx-skeleton span{{height:.9rem;border-radius:.3rem;background:var(--rx-line);animation:rx-pulse 1.2s ease-in-out infinite alternate}} .rx-skeleton span:last-child{{width:60%}} @keyframes rx-pulse{{to{{opacity:.4}}}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}} .rx-loading::after{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-left:.4em;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.1em}} #rx-toasts{{position:fixed;right:1rem;bottom:1rem;display:flex;flex-direction:column;gap:.5rem;z-index:30}} #rx-toasts .rx-toast,body>.rx-toast{{position:static}} body>.rx-toast{{position:fixed;left:1rem;bottom:1rem;right:auto;display:flex;gap:.5rem;align-items:center}} .rx-context{{position:fixed;z-index:25;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-context[hidden]{{display:none}} .rx-hover{{position:relative;display:inline-block}} .rx-hover-card{{display:none;position:absolute;left:0;top:100%;z-index:5;min-width:14rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.6rem}} .rx-hover:hover>.rx-hover-card,.rx-hover:focus-within>.rx-hover-card{{display:block}} .rx-segments{{display:inline-flex;border:1px solid var(--rx-line);border-radius:.5rem;overflow:hidden}} .rx-segments label{{margin:0;padding:.3rem .8rem;cursor:pointer}} .rx-segments input{{position:absolute;opacity:0;width:0}} .rx-segments label:has(:checked){{background:var(--rx-accent);color:var(--rx-bg)}} .rx-segments label:has(:focus-visible){{outline:2px solid var(--rx-accent);outline-offset:-2px}} .rx-choice{{display:flex;gap:.6rem;align-items:flex-start;border:1px solid var(--rx-line);border-radius:.6rem;padding:.8rem;cursor:pointer}} .rx-choice:has(:checked){{border-color:var(--rx-accent);background:var(--rx-soft)}} .rx-container{{width:100%;margin:0 auto}} .rx-center{{display:flex;align-items:center;justify-content:center;flex-direction:column}} .rx-scroll{{overflow:auto}} .rx-inset{{overflow:hidden;border-radius:.6rem;border:1px solid var(--rx-line)}} .rx-cols{{display:grid;gap:.75rem;grid-template-columns:repeat(var(--rx-c1),minmax(0,1fr))}} @media (min-width:40rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c2),minmax(0,1fr))}} .rx-narrow-only{{display:none!important}}}} @media (max-width:39.99rem){{.rx-wide-only{{display:none!important}}}} @media (min-width:64rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c3),minmax(0,1fr))}}}} .rx-drop{{border:2px dashed var(--rx-line);border-radius:.6rem;padding:1.5rem;text-align:center}} .rx-tok-k{{color:var(--rx-accent);font-weight:700}} .rx-tok-s{{color:#2f855a}} .rx-tok-c{{opacity:.65;font-style:italic}} .rx-tok-n{{color:#b7791f}} dl.rx-data{{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1rem;margin:0}} dl.rx-data dd{{margin:0}} .rx-grid-edit input,.rx-grid-edit select{{width:100%;border:0;background:transparent;color:inherit}} .rx-grid-edit input[type=checkbox]{{width:auto}} .rx-window{{overflow:auto;overflow-anchor:none}} .rx-window table{{width:100%}} .rx-window thead th{{position:sticky;top:0;background:var(--rx-bg)}} .rx-window tbody tr{{height:36px}} .rx-window tbody td{{padding-top:0;padding-bottom:0;white-space:nowrap}} .rx-window tbody input,.rx-window tbody select{{height:28px;padding-top:0;padding-bottom:0;vertical-align:middle}} .rx-window table{{border-collapse:separate;border-spacing:0}} .rx-window tbody td{{height:35px;border-width:0 1px 1px 0}} .rx-window tbody td.rx-gap{{padding:0;border:0}} .rx-legend{{display:flex;gap:1rem;flex-wrap:wrap;font-size:.85rem}} .rx-legend span::before{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-right:.3em;border-radius:.2em;background:var(--rx-swatch)}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -1854,6 +1985,7 @@ fn commands(effects: view List<Effect>) -> Option<String> {
       Download(path, _) => { if !local(path) { continue } }
       Visit(url) => { if !web_address(url) { continue } }
       Open(url) => { if !web_address(url) { continue } }
+      Run(action) => { if action.is_empty() || action.len() > 64 { continue } }
       _ => {}
     }
     if !out.is_empty() { out.push_str("&") }
@@ -1869,6 +2001,7 @@ fn commands(effects: view List<Effect>) -> Option<String> {
       Alert(text) => { out.push_str("alert={encoded(text)}") }
       SetValue(name, value) => { out.push_str("set={encoded(name)}&as={encoded(value)}") }
       Call(name, value) => { out.push_str("call={encoded(name)}&as={encoded(value)}") }
+      Run(action) => { out.push_str("run={encoded(action)}") }
     }
   }
   if out.len() > MAX_EFFECTS { return None }
@@ -2112,7 +2245,7 @@ fn push<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, path: v
   var told = -1
   while out.open() {
     let version = feed_version(app, path)
-    let results = reported(app, id)
+    let results = reported(app, id) + beaten(app)
     if version != seen || results != told {
       seen = version
       told = results
@@ -2146,7 +2279,7 @@ fn push_socket<S: Clone>(app: view App<S>, page: view Page<S>, id: view String, 
   var told = -1
   while socket.open() {
     let version = feed_version(app, path)
-    let results = reported(app, id)
+    let results = reported(app, id) + beaten(app)
     if version != seen || results != told {
       seen = version
       told = results

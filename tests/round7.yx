@@ -1,0 +1,102 @@
+// Renames and changes of type in written migrations.
+import models
+import store
+import std.fs
+import std.sql
+
+fn fresh_folder(name: view String) -> String {
+  let path = "/tmp/yarrow-round7-{name}"
+  match fs.remove_dir_all(path) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  match fs.create_dir_all(path) {
+    Ok(_) => {}
+    Err(e) => { print("{e.message}") }
+  }
+  return path.clone()
+}
+
+fn run(db: view store.Db, list: view List<models.Model>, folder: view String, verb: view String) -> Int {
+  var args = List<String>.new()
+  let parts = verb.split(" ")
+  for i in 0..parts.len() { args.push(String.from(parts.at(i))) }
+  return models.command(db, list, folder, args)
+}
+
+fn one(model: models.Model) -> List<models.Model> {
+  var out = List<models.Model>.new()
+  out.push(move model)
+  return move out
+}
+
+fn text_at(db: view store.Db, statement: view String) -> String {
+  match db.query(statement, sql.args()) {
+    Ok(rows) => {
+      var out = String.new()
+      for i in 0..rows.len() { out.push_str("{rows.get_text(i, 0)};") }
+      return move out
+    }
+    Err(e) => { return move e }
+  }
+}
+
+fn insert(db: view store.Db, statement: view String) {
+  match db.execute(statement, sql.args()) {
+    Ok(_) => {}
+    Err(e) => { print(e)
+      assert(false) }
+  }
+}
+
+test "renamed and retyped columns keep what they hold" {
+  let folder = fresh_folder("rename")
+  let db = store.open("{folder}/data.db").unwrap()
+  var first = models.model("thing")
+  first.add(models.text("title"))
+  first.add(models.integer("code").unique())
+  first.add(models.integer("size"))
+  let start = one(move first)
+  assert(run(db, start, "{folder}/m", "init") == 0)
+  assert(run(db, start, "{folder}/m", "migrate") == 0)
+  insert(db, "INSERT INTO thing (title, code, size) VALUES ('a', 7, 12), ('b', 8, NULL)")
+
+  var second = models.model("item")
+  second.was("thing")
+  second.add(models.text("label").was("title"))
+  second.add(models.text("code").unique())
+  second.add(models.text("size"))
+  let then = one(move second)
+  assert(run(db, then, "{folder}/m", "makemigrations retype") == 0)
+  assert(run(db, then, "{folder}/m", "migrate") == 0)
+  assert(text_at(db, "SELECT label FROM item ORDER BY id").eq("a;b;"))
+  assert(text_at(db, "SELECT code FROM item ORDER BY id").eq("7;8;"))
+  assert(text_at(db, "SELECT size FROM item WHERE size IS NOT NULL").eq("12;"))
+  assert(models.pending(db, then).unwrap().len() == 0)
+  assert(models.dropped(db, then).unwrap().len() == 0)
+  // the column is still unique, and there is nothing more to write
+  assert(db.execute("INSERT INTO item (code) VALUES ('7')", sql.args()).is_err())
+  assert(run(db, then, "{folder}/m", "makemigrations") == 0)
+  assert(models.from_folder("{folder}/m").unwrap().len() == 2)
+}
+
+test "a value that does not fit stops the whole migration" {
+  let folder = fresh_folder("lossy")
+  let db = store.open("{folder}/data.db").unwrap()
+  var first = models.model("thing")
+  first.add(models.text("size"))
+  let start = one(move first)
+  assert(run(db, start, "{folder}/m", "init") == 0)
+  assert(run(db, start, "{folder}/m", "migrate") == 0)
+  insert(db, "INSERT INTO thing (size) VALUES ('12'), ('large')")
+  var second = models.model("thing")
+  second.add(models.integer("size"))
+  let then = one(move second)
+  assert(run(db, then, "{folder}/m", "makemigrations") == 0)
+  assert(run(db, then, "{folder}/m", "migrate") == 1)
+  assert(text_at(db, "SELECT size FROM thing ORDER BY id").eq("12;large;"))
+  assert(db.query("SELECT size_new FROM thing", sql.args()).is_err())
+  insert(db, "DELETE FROM thing WHERE size = 'large'")
+  assert(run(db, then, "{folder}/m", "migrate") == 0)
+  assert(db.query("SELECT size FROM thing", sql.args()).unwrap().get_int(0, 0) == 12)
+}

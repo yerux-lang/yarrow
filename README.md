@@ -232,8 +232,8 @@ drops the change, the whole chain is dropped. `Upload.kind()` says "png", "jpeg"
 "unknown" from the first bytes. A `*` segment is never checked: do not turn it into a file name.
 Events carry at most 128 fields and 8192 bytes of value, and a published line is cut to 4096 bytes.
 `widgets.pie_chart(label, names, values)` and `area_chart(label, values)` complete the charts;
-`widgets.icon(name, description)` draws one of 15 small icons (`check`, `cross`, `plus`, `minus`, `search`, `menu`,
-`user`, `trash`, `edit`, `home`, `arrow-right`, `arrow-left`, `info`, `warning`, `star`);
+`widgets.icon(name, description)` draws one of about a hundred small icons (`widgets.icon_names()` lists them) and
+`widgets.shaped_icon(path, description)` one of yours;
 `widgets.theme_scope("dark", content)` shows part of a page in the other colours, for a switch that you keep in
 your state.
 
@@ -379,6 +379,34 @@ an empty value removes the entry. The visitor can read and change them: check wh
 
 `session_vars` does the same with `sessionStorage`, which the browser forgets when the tab is closed; `restore_local`
 receives both, so they take different names. The state is still one for all the tabs of a session.
+
+## Sheets, shared values, steps and plugins
+
+```
+var sheet = widgets.sheet("items", headers)          // the first column of each row is its key
+let typed = sheet.column(1, widgets.Cell.Integer)     // Text, Integer, Number, Toggle, Choice(list), Fixed
+sheet.select(self.picked)                             // a box on each row and one for all
+sheet.window(self.first, total, 400)                  // draw only the rows in sight; give `draw` those from `first`
+screen.append(sheet.draw(rows))
+// in update: widgets.sheet_event("items", event.action, event.value) is Edit, Pick, PickAll or Scroll
+```
+
+Check what arrives with `widgets.accepts(cell, value)` and that the key exists and may be changed.
+
+A handler that wants to show what it has and go on returns `yarrow.Effect.Run("next")` from `effects`: the page
+shows the answer and sends that action. Each step is an event of its own, and a page sends at most 100 in a row.
+
+`common.common(value)` (`import yarrow.common`) is one value for all visitors: keep a clone in the state, started
+with `app_from`, `read` it in views, `write` it in `committed` or in jobs, and `app.follow(total)` so that every live
+page is drawn again when it is written.
+
+A plugin implements `yarrow.Plugin`: a `name`, and `install`, which fills a `yarrow.Extension` with tags, styles,
+scripts, folders, routes and checks of requests. `app.plug(it)` adds all of it or nothing.
+
+`db makemigrations` also renames what says its earlier name (`models.text("label").was("title")`, or
+`thing.was("old_table")`) and converts columns whose type changed, row by row; a value that does not fit stops the
+whole migration with nothing changed. A `unique` column that changes type makes its table anew, without the indexes
+you added by hand.
 
 ## Panel, settings, time and shared sessions
 

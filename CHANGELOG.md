@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `widgets.sheet`: typed cells, picked rows and only the rows in sight drawn. `ui.element` takes `select` and
+  `option`.
+- More icons (`widgets.icon_names`) and `widgets.shaped_icon`.
+- `Effect.Run` sends an event after the answer is shown. An exhaustive `match` on `Effect` needs the new arm.
+- New module `yarrow.common`: a value for all visitors; `App.follow` draws live pages again when it is written.
+- Plugins: the trait `yarrow.Plugin`, `App.plug` and `App.plugins`.
+- Migrations rename tables and columns (`was`) and convert columns between whole numbers, reals and text, also
+  `unique` ones.
+
 ## 1.9.0
 
 - Fixed: the program `new` writes passed its own name to `yarrow.command`, so `serve`, `dev` and the other commands
