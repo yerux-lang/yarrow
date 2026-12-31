@@ -2461,14 +2461,14 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
 }
 
 /// The command line of a site, for `main`: `new DIRECTORY` (a small application to start from), `serve PORT [ADDRESS]`
-/// (127.0.0.1 unless said; `serve` alone takes `YARROW_PORT` or `PORT`, 8000 unless set, and `YARROW_HOST`), `dev PORT [ADDRESS]`
+/// (127.0.0.1 unless said; `serve` alone takes `YARROW_PORT` or `PORT`, when one is set, and `YARROW_HOST`), `dev PORT [ADDRESS]`
 /// (serves, and builds and restarts at each change of the sources, reloading the browser), `export DIRECTORY` and
 /// `deploy DIRECTORY DOMAIN [PORT]` (what a Linux server needs to run this program, see `deploy.write`). With
 /// `YARROW_SECURE_COOKIES=1` in the environment `serve` is as after `require_secure_cookies`.
 pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
-  if args.len() == 1 && args.at(0).eq("serve") {
+  let asked = env.get_or("YARROW_PORT", env.get_or("PORT", ""))
+  if args.len() == 1 && args.at(0).eq("serve") && !asked.is_empty() {
     var port = 0
-    let asked = env.get_or("YARROW_PORT", env.get_or("PORT", "8000"))
     let host = env.get_or("YARROW_HOST", "127.0.0.1")
     if asked.parse_int(port) && port > 0 && port <= 65535 && devserver.address(host, port).is_ok() {
       var served = move site

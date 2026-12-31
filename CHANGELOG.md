@@ -12,7 +12,7 @@
 - New modules: `yarrow.charts` (series, composed, scatter, radar, radial bars, funnel, treemap), `yarrow.highlight`,
   `yarrow.i18n`.
 - `models.from_folder`, `make_migration` and `command` (`db init | makemigrations | migrate | status`).
-- `yarrow.command` takes `new DIRECTORY`, and `serve` alone reads `YARROW_PORT`/`PORT` and `YARROW_HOST`.
+- `yarrow.command` takes `new DIRECTORY`, and `serve` alone listens on `YARROW_PORT`/`PORT` (and `YARROW_HOST`) when a port is set there.
 
 ## 1.7.0
 
