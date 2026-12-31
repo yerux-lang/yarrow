@@ -13,7 +13,7 @@ diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests
 bash tools/check_docs.sh
 python3 -I tools/gen_client.py --check
-if command -v node >/dev/null; then node tests/morph.test.js; else echo "node not found: browser script tests skipped"; fi
+if command -v node >/dev/null; then node tests/morph.test.js; node tests/page.test.js; else echo "node not found: browser script tests skipped"; fi
 for manifest in examples/*/yerux.toml; do
   (
     cd "${manifest%/yerux.toml}"

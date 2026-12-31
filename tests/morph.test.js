@@ -248,3 +248,37 @@ console.log('effects: what the server asks of the browser, confirmation and once
   assert.strictEqual(reloads, 1, 'reloads once, for the other build');
   console.log('dev: the page reloads when another build serves it');
 })().catch(problem => { console.error(problem); process.exit(1); });
+
+{
+  const { keyName, shortcutAllowed, throttled, pointerFields, lifecycle, commands, perform } = require('../src/client.js');
+  const press = (key, more = {}) => Object.assign({ key, target: { nodeName: 'BODY' } }, more);
+  assert.strictEqual(keyName(press('K', { ctrlKey: true, shiftKey: true })), 'ctrl+k');
+  assert.strictEqual(keyName(press('Enter', { shiftKey: true })), 'shift+enter');
+  assert.strictEqual(shortcutAllowed(press('k', { target: { nodeName: 'INPUT' } })), false);
+  assert.strictEqual(shortcutAllowed(press('k', { ctrlKey: true, target: { nodeName: 'INPUT' } })), true);
+  assert.strictEqual(shortcutAllowed(press('k')), true);
+  const slow = new Node('BUTTON', { 'data-rx-throttle': '100' });
+  const last = new WeakMap();
+  assert.deepStrictEqual([0, 50, 120].map(now => throttled(slow, last, now)), [false, true, false]);
+  assert.strictEqual(throttled(new Node('BUTTON'), last, 0), false);
+  assert.deepStrictEqual(pointerFields({ clientX: 15.4, clientY: 9, shiftKey: true }, { left: 5, top: 4 }).slice(0, 3),
+    [['x', '10'], ['y', '5'], ['shift', '1']]);
+  const known = new Map();
+  const first = new Node('DIV', { 'data-rx-mount': 'in', 'data-rx-unmount': 'out' });
+  assert.deepStrictEqual(lifecycle(known, [first]), ['in']);
+  assert.deepStrictEqual(lifecycle(known, [first]), []);
+  first.setAttribute('data-rx-mount', 'in2');
+  assert.deepStrictEqual(lifecycle(known, [first]), ['out', 'in2']);
+  assert.deepStrictEqual(lifecycle(known, []), ['out']);
+  const done = [];
+  const field = new Node('INPUT', { name: 'q' });
+  perform(commands('toast=a&alert=b&set=q&as=new+text&call=c&as=d'), {
+    root: { querySelectorAll: () => [field] },
+    toast: text => done.push(['toast', text]),
+    alert: text => done.push(['alert', text]),
+    call: (name, value) => done.push(['call', name, value])
+  });
+  assert.strictEqual(field.value, 'new text');
+  assert.deepStrictEqual(done, [['toast', 'a'], ['alert', 'b'], ['call', 'c', 'd']]);
+  console.log('newer events: keys, throttle, pointer, mount and unmount, effects');
+}

@@ -2,6 +2,7 @@
 import browser_script
 import deploy
 import devserver
+import scaffold
 import ui
 import std.crypto
 import std.env
@@ -149,6 +150,10 @@ pub trait State {
   /// What it holds comes from whoever wrote the address: check it. Ok(false) keeps the state as it was.
   fn query(mut self, page: view String, query: view Params) -> Result<Bool, String> { return Ok(false) }
 
+  /// The title of the tab for this state, when it is not the fixed one of the page ("Cart (3)"). Asked when the page
+  /// is shown and after each event taken; None, the default, keeps the title of the page.
+  fn title(view self, page: view String) -> Option<String> { return None }
+
   /// What the browser is asked to do after it has shown the answer to `event` (move the focus, copy a text,
   /// download a file). Called once for an event the state took.
   fn effects(view self, page: view String, event: view Event) -> List<Effect> { return List<Effect>.new() }
@@ -238,6 +243,15 @@ pub enum Effect {
   Visit(String),
   /// open such an address in a new tab, which the browser may block when the click was long ago
   Open(String),
+  /// a note in a corner of the page that goes away by itself after some seconds
+  Toast(String),
+  /// the browser's own box with a message, which the visitor has to close
+  Alert(String),
+  /// put a value (second) in the control with this `name` or `id` (first), whatever the visitor typed there
+  SetValue(String, String),
+  /// hand a name and a value to the script of the application (`App.script`): it listens for the window event
+  /// `yarrow:call` and reads `event.detail.name` and `event.detail.value`
+  Call(String, String),
 }
 
 const MAX_EFFECTS: Int = 4096
@@ -474,6 +488,18 @@ pub struct App<S> {
   stops: List<Hook<S>>,
   /// told what a panic in an event said; set, events run behind a boundary
   panicked: Option<shared fn(view S, view String)>,
+  /// tags of `meta`, `link_tag` and `stylesheet`, already escaped
+  extra_head: String,
+  /// local paths of `script`
+  scripts: List<String>,
+  /// whether pages link a sheet of their own, which `style-src` then has to allow
+  sheets: Bool,
+  /// whether `video` and `audio` may come from `https://`
+  media: Bool,
+  /// told what a page's script failed at
+  browser_report: Option<shared fn(view String)>,
+  /// when the last reports of browsers came, to take only so many each minute
+  reports: Locked<List<Int>>,
 }
 
 struct Hook<S> { job: shared fn(view S, Hub) }
@@ -507,6 +533,8 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
     starts: List<Hook<S>>.new(), stops: List<Hook<S>>.new(), panicked: None,
+    extra_head: String.new(), scripts: List<String>.new(), sheets: false, media: false, browser_report: None,
+    reports: Locked.new(List<Int>.new()),
   })
 }
 
@@ -605,6 +633,57 @@ impl < S > App<S> {
   /// (views, `load`, jobs) are not reported here. See `std.recover`, which is experimental.
   fn on_panic(mut self, report: shared fn(view S, view String)) { self.panicked = Some(move report) }
 
+  /// A `meta` tag with a `name` in the head of every page ("theme-color", "robots", "twitter:card"). False for a
+  /// name that is not letters, digits, `-`, `_`, `.` and `:`, or a content over 500 bytes or with control characters.
+  fn meta(mut self, name: view String, content: view String) -> Bool {
+    if !token_name(name) || !plain_text(content, 500) { return false }
+    self.extra_head.push_str("<meta name=\"{name}\" content=\"{strings.escape_html(content)}\">")
+    return true
+  }
+
+  /// As `meta`, with `property`, as link previews read it ("og:title", "og:image").
+  fn meta_property(mut self, property: view String, content: view String) -> Bool {
+    if !token_name(property) || !plain_text(content, 500) { return false }
+    self.extra_head.push_str("<meta property=\"{property}\" content=\"{strings.escape_html(content)}\">")
+    return true
+  }
+
+  /// A `link` tag in the head of every page: `link_tag("manifest", "/assets/app.webmanifest")`, "apple-touch-icon",
+  /// "canonical". `href` is a path of this site, or an `https://` address for "canonical" and "alternate", which the
+  /// browser does not fetch as part of the page. For style sheets use `stylesheet`.
+  fn link_tag(mut self, rel: view String, href: view String) -> Bool {
+    let named = rel.eq("canonical") || rel.eq("alternate")
+    if !token_name(rel) || rel.eq("stylesheet") || !plain_text(href, 2000) { return false }
+    if !local(href) && !(named && href.starts_with("https://")) { return false }
+    self.extra_head.push_str("<link rel=\"{rel}\" href=\"{strings.escape_html(href)}\">")
+    return true
+  }
+
+  /// A style sheet of this site (a file of `assets`), linked by every page after the built-in rules.
+  fn stylesheet(mut self, path: view String) -> Bool {
+    if !local(path) || !plain_text(path, 2000) { return false }
+    self.extra_head.push_str("<link rel=\"stylesheet\" href=\"{strings.escape_html(path)}\">")
+    self.sheets = true
+    return true
+  }
+
+  /// A script of this site (a file of `assets`) loaded by every page, after it is read (`defer`). It is code of
+  /// yours, run with full power over the page: never make it from what a visitor wrote. It is how to add what
+  /// yarrow lacks; `Effect.Call` talks to it.
+  fn script(mut self, path: view String) -> Bool {
+    if !local(path) || !plain_text(path, 2000) { return false }
+    self.scripts.push(path.clone())
+    return true
+  }
+
+  /// Let `video` and `audio` come from `https://` addresses (files of `assets` play without this).
+  fn allow_media(mut self) { self.media = true }
+
+  /// `report` gets what the script of a page failed at (an error or a rejected promise): the address, the message
+  /// and where. It is text any client can send, so treat it as a visitor's; it arrives cut to 2000 bytes, without
+  /// control characters and at most 60 times a minute, and a page sends at most 5.
+  fn on_browser_error(mut self, report: shared fn(view String)) { self.browser_report = Some(move report) }
+
   fn use_styles(mut self, css: view String) -> Bool {
     if css.to_lower().contains("</style") { return false }
     self.styles = css.clone()
@@ -646,6 +725,21 @@ impl < S > App<S> {
 
   /// The most steps one job may take (10000).
   fn limit_task_steps(mut self, count: Int) { self.task_steps = if count < 0 { 0 } else { count } }
+}
+
+fn token_name(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 64 { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 58 || b == 95) { return false }
+  }
+  return true
+}
+
+fn plain_text(value: view String, limit: Int) -> Bool {
+  if value.is_empty() || value.len() > limit { return false }
+  for i in 0..value.len() { if value.byte(i) < 32 || value.byte(i) == 127 { return false } }
+  return true
 }
 
 fn hex_colour(value: view String) -> Bool {
@@ -1111,7 +1205,7 @@ fn document(title: view String, summary: view String, nonce: view String, token:
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
   page.push_str(theme)
-  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} #rx-offline{{position:fixed;top:0;left:0;right:0;margin:0;padding:.5rem;text-align:center;background:#a11432;color:#fff;z-index:20}} .rx-spinner{{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rx-line);border-top-color:var(--rx-accent);border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.2em}} @keyframes rx-turn{{to{{transform:rotate(360deg)}}}} .rx-avatar{{display:inline-flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--rx-soft);border:1px solid var(--rx-line);font-size:.85rem;font-weight:700}} .rx-skeleton{{display:flex;flex-direction:column;gap:.5rem}} .rx-skeleton span{{height:.9rem;border-radius:.3rem;background:var(--rx-line);animation:rx-pulse 1.2s ease-in-out infinite alternate}} .rx-skeleton span:last-child{{width:60%}} @keyframes rx-pulse{{to{{opacity:.4}}}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}}")
+  page.push_str(".rx-switch input{{appearance:none;width:2.4rem;height:1.3rem;border-radius:1rem;background:var(--rx-line);position:relative;vertical-align:middle;padding:0}} .rx-switch input:checked{{background:var(--rx-accent)}} .rx-switch input::after{{content:\"\";position:absolute;top:.15rem;left:.15rem;width:1rem;height:1rem;border-radius:50%;background:var(--rx-bg)}} .rx-switch input:checked::after{{left:1.25rem}} .rx-stack{{display:flex;flex-direction:column;gap:.75rem}} body{{max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem system-ui}} nav a{{margin-right:1rem}} button,input,select{{font:inherit;padding:.35rem .6rem}} .rx-error{{color:#a11432;margin:0}} form{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:baseline}} li{{margin:.4rem 0}} #rx-status:empty{{display:none}} #rx-status:not(:empty){{color:#a11432}} .rx-row{{display:flex;gap:.75rem;flex-wrap:wrap;align-items:center}} .rx-grid{{display:grid;gap:.75rem}} .rx-card{{border:1px solid var(--rx-line);border-radius:.6rem;padding:1rem}} .rx-card h2{{margin:0 0 .5rem;font-size:1.1rem}} .rx-badge{{border-radius:1rem;padding:.1rem .6rem;background:var(--rx-soft);font-size:.85rem}} .rx-callout{{border-left:4px solid var(--rx-accent);padding:.5rem .8rem;background:var(--rx-soft)}} .rx-callout.rx-warning{{border-color:#b7791f;background:var(--rx-soft)}} .rx-callout.rx-danger{{border-color:#a11432;background:var(--rx-soft)}} .rx-tabs button[aria-selected=true]{{font-weight:700;border-bottom:3px solid var(--rx-accent)}} table{{border-collapse:collapse}} th,td{{border:1px solid var(--rx-line);padding:.3rem .6rem;text-align:left}} pre{{background:var(--rx-soft);padding:.75rem;overflow:auto}} img,progress{{max-width:100%}} body{{background:var(--rx-bg);color:var(--rx-fg)}} a{{color:var(--rx-accent)}} .rx-backdrop{{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center}} .rx-dialog{{background:var(--rx-bg);border-radius:.6rem;padding:1rem;min-width:16rem;max-width:90vw}} .rx-toast{{position:fixed;right:1rem;bottom:1rem;background:var(--rx-soft);border:1px solid var(--rx-accent);border-radius:.4rem;padding:.6rem 1rem}} .rx-chart{{width:100%;height:auto;fill:var(--rx-accent);stroke:var(--rx-accent)}} .rx-chart text{{fill:var(--rx-fg);stroke:none;font-size:11px}} .rx-chart polyline{{fill:none;stroke-width:2}} [data-theme=light]{{{LIGHT}}} [data-theme=dark]{{{DARK}}} .rx-scope{{background:var(--rx-bg);color:var(--rx-fg);padding:.5rem;border-radius:.4rem}} .rx-icon{{width:1.25em;height:1.25em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-.2em}} .rx-drawer-side{{justify-content:flex-end}} .rx-drawer{{height:100%;max-width:90vw;border-radius:0;overflow:auto}} .rx-menu{{position:relative;display:inline-block}} .rx-menu>summary{{cursor:pointer}} .rx-menu>:not(summary){{position:absolute;z-index:5;left:0;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-tip{{position:relative}} #rx-offline{{position:fixed;top:0;left:0;right:0;margin:0;padding:.5rem;text-align:center;background:#a11432;color:#fff;z-index:20}} .rx-spinner{{display:inline-block;width:1.2em;height:1.2em;border:2px solid var(--rx-line);border-top-color:var(--rx-accent);border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.2em}} @keyframes rx-turn{{to{{transform:rotate(360deg)}}}} .rx-avatar{{display:inline-flex;align-items:center;justify-content:center;width:2.2rem;height:2.2rem;border-radius:50%;background:var(--rx-soft);border:1px solid var(--rx-line);font-size:.85rem;font-weight:700}} .rx-skeleton{{display:flex;flex-direction:column;gap:.5rem}} .rx-skeleton span{{height:.9rem;border-radius:.3rem;background:var(--rx-line);animation:rx-pulse 1.2s ease-in-out infinite alternate}} .rx-skeleton span:last-child{{width:60%}} @keyframes rx-pulse{{to{{opacity:.4}}}} .rx-tip:hover::after,.rx-tip:focus::after{{content:attr(data-tip);position:absolute;left:0;top:100%;z-index:5;white-space:nowrap;background:var(--rx-fg);color:var(--rx-bg);border-radius:.3rem;padding:.2rem .5rem;font-size:.85rem}} .rx-loading::after{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-left:.4em;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:rx-turn .8s linear infinite;vertical-align:-.1em}} #rx-toasts{{position:fixed;right:1rem;bottom:1rem;display:flex;flex-direction:column;gap:.5rem;z-index:30}} #rx-toasts .rx-toast,body>.rx-toast{{position:static}} body>.rx-toast{{position:fixed;left:1rem;bottom:1rem;right:auto;display:flex;gap:.5rem;align-items:center}} .rx-context{{position:fixed;z-index:25;min-width:10rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.4rem;display:flex;flex-direction:column;gap:.25rem}} .rx-context[hidden]{{display:none}} .rx-hover{{position:relative;display:inline-block}} .rx-hover-card{{display:none;position:absolute;left:0;top:100%;z-index:5;min-width:14rem;background:var(--rx-bg);border:1px solid var(--rx-line);border-radius:.4rem;padding:.6rem}} .rx-hover:hover>.rx-hover-card,.rx-hover:focus-within>.rx-hover-card{{display:block}} .rx-segments{{display:inline-flex;border:1px solid var(--rx-line);border-radius:.5rem;overflow:hidden}} .rx-segments label{{margin:0;padding:.3rem .8rem;cursor:pointer}} .rx-segments input{{position:absolute;opacity:0;width:0}} .rx-segments label:has(:checked){{background:var(--rx-accent);color:var(--rx-bg)}} .rx-segments label:has(:focus-visible){{outline:2px solid var(--rx-accent);outline-offset:-2px}} .rx-choice{{display:flex;gap:.6rem;align-items:flex-start;border:1px solid var(--rx-line);border-radius:.6rem;padding:.8rem;cursor:pointer}} .rx-choice:has(:checked){{border-color:var(--rx-accent);background:var(--rx-soft)}} .rx-container{{width:100%;margin:0 auto}} .rx-center{{display:flex;align-items:center;justify-content:center;flex-direction:column}} .rx-scroll{{overflow:auto}} .rx-inset{{overflow:hidden;border-radius:.6rem;border:1px solid var(--rx-line)}} .rx-cols{{display:grid;gap:.75rem;grid-template-columns:repeat(var(--rx-c1),minmax(0,1fr))}} @media (min-width:40rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c2),minmax(0,1fr))}} .rx-narrow-only{{display:none!important}}}} @media (max-width:39.99rem){{.rx-wide-only{{display:none!important}}}} @media (min-width:64rem){{.rx-cols{{grid-template-columns:repeat(var(--rx-c3),minmax(0,1fr))}}}} .rx-drop{{border:2px dashed var(--rx-line);border-radius:.6rem;padding:1.5rem;text-align:center}} .rx-tok-k{{color:var(--rx-accent);font-weight:700}} .rx-tok-s{{color:#2f855a}} .rx-tok-c{{opacity:.65;font-style:italic}} .rx-tok-n{{color:#b7791f}} dl.rx-data{{display:grid;grid-template-columns:max-content 1fr;gap:.3rem 1rem;margin:0}} dl.rx-data dd{{margin:0}} .rx-grid-edit input{{width:100%;border:0;background:transparent;color:inherit}} .rx-legend{{display:flex;gap:1rem;flex-wrap:wrap;font-size:.85rem}} .rx-legend span::before{{content:\"\";display:inline-block;width:.8em;height:.8em;margin-right:.3em;border-radius:.2em;background:var(--rx-swatch)}}")
   page.push_str(styles)
   page.push_str("</style></head>")
   let marker = if !live { "" } else if socket { " data-rx-live data-rx-socket" } else { " data-rx-live" }
@@ -1276,17 +1370,57 @@ fn set_local<S: State>(answer: mut server.Response, state: view S) {
 
 // what the Content-Security-Policy adds for the images, fonts and media the application allows
 fn sources<S>(app: view App<S>) -> String {
-  if app.folders.is_empty() { return app.images.clone() }
-  let remote = if app.images.is_empty() { "" } else { " https:" }
-  return "; img-src 'self'{remote}; font-src 'self'; media-src 'self'"
+  if app.folders.is_empty() {
+    let media = if app.media { "; media-src https:" } else { "" }
+    return "{app.images}{media}"
+  }
+  let images = if app.images.is_empty() { "" } else { " https:" }
+  let media = if app.media { " https:" } else { "" }
+  return "; img-src 'self'{images}; font-src 'self'; media-src 'self'{media}"
 }
 
-fn head_of<S>(app: view App<S>, shown: String) -> String {
+// the report of a browser that failed, if the application takes them
+fn browser_error<S>(app: view App<S>, req: view server.Request) -> server.Response {
+  match app.browser_report {
+    None => { return server.text(404, "no such page") }
+    Some(report) => {
+      if !server.same_origin(req) { return server.text(403, "cross-origin request refused") }
+      let now = now_ms()
+      let taken = app.reports.with(|reports| {
+        while reports.len() > 0 && now - reports.at(0) > 60000 { let old = reports.remove(0) }
+        if reports.len() >= 60 { return false }
+        reports.push(now)
+        return true
+      })
+      if !taken { return server.empty(429) }
+      var text = String.new()
+      for i in 0..req.body.len() {
+        if text.len() >= 2000 { break }
+        let b = req.body.byte(i)
+        text.push_byte(if b < 32 || b == 127 { 32 } else { b })
+      }
+      report(text)
+      return server.empty(204)
+    }
+  }
+}
+
+fn head_of<S>(app: view App<S>, shown: String, nonce: view String) -> String {
   var out = move shown
   if !app.lang.eq("en") { out = out.replace("<html lang=\"en\">", "<html lang=\"{app.lang}\">") }
   // the first of each only: a page may have a `<title>` of its own further down, as a chart does
   if !app.icon.is_empty() {
     out = spliced(out, "</title>", "", "<link rel=\"icon\" href=\"{strings.escape_html(app.icon)}\">")
+  }
+  if !app.extra_head.is_empty() { out = spliced(out, "</head>", app.extra_head, "") }
+  // without a nonce it is a copy of `export`, which runs nothing
+  if !nonce.is_empty() {
+    var tags = String.new()
+    for i in 0..app.scripts.len() {
+      tags.push_str("<script nonce=\"{nonce}\" src=\"{strings.escape_html(app.scripts.at(i))}\" defer></script>")
+    }
+    if !tags.is_empty() { out = spliced(out, "</head>", tags, "") }
+    if app.browser_report.is_some() { out = spliced(out, "<main id=\"rx-root\"", "", " data-rx-report") }
   }
   if !app.offline.is_empty() {
     out = spliced(out, "<p id=\"rx-status\"", "<p id=\"rx-offline\" role=\"alert\" hidden>{strings.escape_html(app.offline)}</p>", "")
@@ -1306,9 +1440,11 @@ fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String,
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  let html = document(page.title, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev)
-  var answer = server.response(200, "text/html; charset=utf-8", head_of(app, move html))
-  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{sources(app)}")
+  let heading = match state.title(path) { Some(text) => { move text } None => { page.title.clone() } }
+  let html = document(heading, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev)
+  var answer = server.response(200, "text/html; charset=utf-8", head_of(app, move html, nonce))
+  let sheets = if app.sheets { " 'self'" } else { "" }
+  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'{sheets}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{sources(app)}")
   if new_cookie { set_cookie(app, answer, id) }
   return move answer
 }
@@ -1610,6 +1746,10 @@ fn commands(effects: view List<Effect>) -> Option<String> {
       Title(text) => { out.push_str("title={encoded(text)}") }
       Visit(url) => { out.push_str("visit={encoded(url)}") }
       Open(url) => { out.push_str("open={encoded(url)}") }
+      Toast(text) => { out.push_str("toast={encoded(text)}") }
+      Alert(text) => { out.push_str("alert={encoded(text)}") }
+      SetValue(name, value) => { out.push_str("set={encoded(name)}&as={encoded(value)}") }
+      Call(name, value) => { out.push_str("call={encoded(name)}&as={encoded(value)}") }
     }
   }
   if out.len() > MAX_EFFECTS { return None }
@@ -1641,7 +1781,12 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
   set_vars(app, answer, state, None)
   set_local(answer, state)
   if committed {
-    match commands(state.effects(path, event)) {
+    var wanted = state.effects(path, event)
+    match state.title(path) {
+      Some(text) => { wanted.push(Effect.Title(move text)) }
+      None => {}
+    }
+    match commands(wanted) {
       Some(list) => { if !list.is_empty() { server.add_header(answer, "X-Yarrow-Do", list) } }
       None => { print("yarrow: the effects of {path} are over {MAX_EFFECTS} bytes and were not sent") }
     }
@@ -2069,6 +2214,7 @@ fn dispatch<S: Clone + State>(app: view App<S>, req: view server.Request) -> ser
     Some(answer) => { return move answer }
     None => {}
   }
+  if req.method.eq("POST") && req.path.eq("/_yarrow/error") { return browser_error(app, req) }
   return route(app, req)
 }
 
@@ -2300,9 +2446,10 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   var loaded = state.clone()
   if loaded.load(path)? { state = move loaded }
   // without the script there is nothing to run, and a form must not put what was typed in an address
-  let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'{sources(app)}\">"
-  let shown = document(page.title, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "")
-  let html = head_of(app, shown.replace("<meta charset=\"utf-8\">", policy))
+  let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' 'self'; form-action 'none'; base-uri 'none'{sources(app)}\">"
+  let heading = match state.title(path) { Some(text) => { move text } None => { page.title.clone() } }
+  let shown = document(heading, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "")
+  let html = head_of(app, shown.replace("<meta charset=\"utf-8\">", policy), "")
   match fs.create_dir_all(folder) {
     Ok(_) => {}
     Err(problem) => { return Err("cannot make {folder}: {problem.message}") }
@@ -2313,11 +2460,34 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   }
 }
 
-/// The command line of a site, for `main`: `serve PORT [ADDRESS]` (127.0.0.1 unless said), `dev PORT [ADDRESS]`
+/// The command line of a site, for `main`: `new DIRECTORY` (a small application to start from), `serve PORT [ADDRESS]`
+/// (127.0.0.1 unless said; `serve` alone takes `YARROW_PORT` or `PORT`, 8000 unless set, and `YARROW_HOST`), `dev PORT [ADDRESS]`
 /// (serves, and builds and restarts at each change of the sources, reloading the browser), `export DIRECTORY` and
 /// `deploy DIRECTORY DOMAIN [PORT]` (what a Linux server needs to run this program, see `deploy.write`). With
 /// `YARROW_SECURE_COOKIES=1` in the environment `serve` is as after `require_secure_cookies`.
 pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
+  if args.len() == 1 && args.at(0).eq("serve") {
+    var port = 0
+    let asked = env.get_or("YARROW_PORT", env.get_or("PORT", "8000"))
+    let host = env.get_or("YARROW_HOST", "127.0.0.1")
+    if asked.parse_int(port) && port > 0 && port <= 65535 && devserver.address(host, port).is_ok() {
+      var served = move site
+      if env.get_or("YARROW_SECURE_COOKIES", "").eq("1") { served.require_secure_cookies() }
+      print("listening on http://{host}:{port}")
+      return serve_at(move served, host, port)
+    }
+    print("not an address to listen on: {host}:{asked}")
+    return 2
+  }
+  if args.len() == 2 && args.at(0).eq("new") {
+    match scaffold.write(args.at(1)) {
+      Ok(files) => {
+        for i in 0..files.len() { print(files.at(i)) }
+        return 0
+      }
+      Err(problem) => { print(problem); return 1 }
+    }
+  }
   if args.len() >= 2 && args.len() <= 4 {
     let verb = args.at(0).clone()
     var port = 0
@@ -2367,7 +2537,7 @@ pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
       }
     }
   }
-  print("usage: serve PORT [ADDRESS] | dev PORT [ADDRESS] | export DIRECTORY | deploy DIRECTORY DOMAIN [PORT]")
+  print("usage: serve [PORT [ADDRESS]] | dev PORT [ADDRESS] | export DIRECTORY | deploy DIRECTORY DOMAIN [PORT] | new DIRECTORY")
   return 2
 }
 

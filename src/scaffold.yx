@@ -1,0 +1,87 @@
+// The files `new DIRECTORY` of `yarrow.command` writes: a small application to start from.
+import std.fs
+
+const VERSION: String = "v1.7.0"
+
+fn lines(of: view List<String>) -> String {
+  var out = String.new()
+  for i in 0..of.len() {
+    out.push_str(of.at(i))
+    out.push_str("\n")
+  }
+  return move out
+}
+
+fn manifest() -> String {
+  var out = List<String>.new()
+  out.push(String.from("[package]"))
+  out.push(String.from("name = \"app\""))
+  out.push(String.from("version = \"0.1.0\""))
+  out.push(String.from(""))
+  out.push(String.from("[dependencies]"))
+  out.push("yarrow = {{ git = \"https://github.com/yerux-lang/yarrow.git\", tag = \"{VERSION}\" }}")
+  return lines(out)
+}
+
+fn program() -> String {
+  var out = List<String>.new()
+  out.push(String.from("import yarrow"))
+  out.push(String.from("import yarrow.ui"))
+  out.push(String.from("import std.env"))
+  out.push(String.from(""))
+  out.push(String.from("struct State {{ count: Int }}"))
+  out.push(String.from(""))
+  out.push(String.from("derive Clone for State"))
+  out.push(String.from(""))
+  out.push(String.from("impl yarrow.State for State {{"))
+  out.push(String.from("  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {{"))
+  out.push(String.from("    if !event.action.eq(\"add\") {{ return Err(\"unknown action\") }}"))
+  out.push(String.from("    self.count = self.count + 1"))
+  out.push(String.from("    return Ok(true)"))
+  out.push(String.from("  }}"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("fn home(state: view State) -> ui.Node {{"))
+  out.push(String.from("  var screen = ui.stack()"))
+  out.push(String.from("  screen.append(ui.paragraph(\"count: {{state.count}}\"))"))
+  out.push(String.from("  screen.append(ui.button(\"Add\", \"add\", \"\"))"))
+  out.push(String.from("  return move screen"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("fn start() -> State {{ return State {{ count: 0 }} }}"))
+  out.push(String.from(""))
+  out.push(String.from("fn main() {{"))
+  out.push(String.from("  var routes = yarrow.pages<State>()"))
+  out.push(String.from("  let added = routes.add(\"/\", \"Home\", home)"))
+  out.push(String.from("  // set YARROW_KEY to a secret of at least 32 bytes before serving visitors"))
+  out.push(String.from("  let key = env.get_or(\"YARROW_KEY\", \"only-for-development-change-this-key-now\")"))
+  out.push(String.from("  let site = yarrow.app(move routes, start, key).unwrap()"))
+  out.push(String.from("  env.exit(yarrow.command(move site, env.args()))"))
+  out.push(String.from("}}"))
+  return lines(out)
+}
+
+/// Writes `yerux.toml` and `src/main.yx` under `directory`, which must not hold them; the files written.
+pub fn write(directory: view String) -> Result<List<String>, String> {
+  if directory.is_empty() { return Err("no directory") }
+  var names = List<String>.new()
+  names.push("{directory}/yerux.toml")
+  names.push("{directory}/src/main.yx")
+  for i in 0..names.len() {
+    if fs.exists(names.at(i)) { return Err("{names.at(i)} is there already") }
+  }
+  match fs.create_dir_all("{directory}/src") {
+    Ok(_) => {}
+    Err(problem) => { return Err("cannot make {directory}/src: {problem.message}") }
+  }
+  var contents = List<String>.new()
+  contents.push(manifest())
+  contents.push(program())
+  for i in 0..names.len() {
+    match fs.write(names.at(i), contents.at(i)) {
+      Ok(_) => {}
+      Err(problem) => { return Err("cannot write {names.at(i)}: {problem.message}") }
+    }
+  }
+  return Ok(move names)
+}

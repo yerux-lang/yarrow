@@ -1,0 +1,105 @@
+// yarrow.i18n: the texts of an application in several languages.
+
+const MISSING: String = "\n"
+
+/// The texts by language and key. Make one in `init` or keep it in a `Shared` of the state.
+pub struct Catalog { fallback: String, entries: Map<String, String>, known: List<String> }
+
+derive Clone for Catalog
+
+/// A catalog whose texts fall back to those of the language `fallback` ("en").
+pub fn catalog(fallback: view String) -> Catalog {
+  var known = List<String>.new()
+  known.push(fallback.to_lower())
+  return Catalog { fallback: fallback.to_lower(), entries: Map<String, String>.new(), known: move known }
+}
+
+impl Catalog {
+  /// The text of `key` in `language` ("es", "pt-br"). `{0}`, `{1}` and so on take the arguments of `format`.
+  fn add(mut self, language: view String, key: view String, text: view String) {
+    let code = language.to_lower()
+    if !self.known.contains(code) { self.known.push(code.clone()) }
+    self.entries.insert("{code}{MISSING}{key}", text.clone())
+  }
+
+  /// The text of `key` for `language`: its own, else that of its base ("es" for "es-co"), else that of the fallback
+  /// language, else the key itself.
+  fn get(view self, language: view String, key: view String) -> String {
+    let code = language.to_lower()
+    let dash = code.find("-")
+    let base = if dash > 0 { String.from(code.slice(0, dash)) } else { code.clone() }
+    var tried = List<String>.new()
+    tried.push(move code)
+    tried.push(move base)
+    tried.push(self.fallback.clone())
+    for i in 0..tried.len() {
+      let at = self.entries.find("{tried.at(i)}{MISSING}{key}")
+      if at >= 0 { return self.entries.vals.at(at).clone() }
+    }
+    return key.clone()
+  }
+
+  /// `get` with `%1`, `%2`... replaced by `arguments`; what an argument holds is not replaced again.
+  fn format(view self, language: view String, key: view String, arguments: view List<String>) -> String {
+    let text = self.get(language, key)
+    var out = String.new()
+    var i = 0
+    var plain = 0
+    while i + 1 < text.len() {
+      let n = text.byte(i + 1) - 49
+      if text.byte(i) == 37 && n >= 0 && n <= 8 && n < arguments.len() {
+        out.push_str(text.slice(plain, i))
+        out.push_str(arguments.at(n))
+        i = i + 2
+        plain = i
+        continue
+      }
+      i = i + 1
+    }
+    out.push_str(text.slice(plain, text.len()))
+    return move out
+  }
+
+  /// The language of the catalog that the `Accept-Language` header of a browser likes best; the fallback when none
+  /// fits. Use it in `State.visited` and keep the answer in the state.
+  fn negotiate(view self, accept: view String) -> String {
+    var best = self.fallback.clone()
+    var weight = 0
+    let parts = accept.to_lower().split(",")
+    for i in 0..parts.len() {
+      let part = String.from(parts.at(i).trim())
+      let semi = part.find(";")
+      let code = if semi < 0 { part.clone() } else { String.from(String.from(part.slice(0, semi)).trim()) }
+      let quality = if semi < 0 { 1000 } else { thousandths(String.from(part.slice(semi + 1, part.len()))) }
+      if quality <= weight { continue }
+      let dash = code.find("-")
+      let base = if dash > 0 { String.from(code.slice(0, dash)) } else { code.clone() }
+      if self.known.contains(code) {
+        best = move code
+        weight = quality
+      } else if self.known.contains(base) {
+        best = move base
+        weight = quality
+      }
+    }
+    return move best
+  }
+}
+
+// "q=0.8" as 800; 0 for what is not read
+fn thousandths(parameter: view String) -> Int {
+  let text = String.from(parameter.trim())
+  if !text.starts_with("q=") || text.len() < 3 { return 0 }
+  let first = text.byte(2) - 48
+  if first == 1 { return 1000 }
+  if first != 0 { return 0 }
+  var value = 0
+  var scale = 100
+  for i in 4..text.len() {
+    let d = text.byte(i) - 48
+    if d < 0 || d > 9 || scale == 0 { break }
+    value = value + d * scale
+    scale = scale / 10
+  }
+  return value
+}

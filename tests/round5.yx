@@ -1,0 +1,250 @@
+// Browser effects and reports, the head of pages, the newer widgets, charts, languages, migrations and `new`.
+import testing
+import ui
+import widgets
+import charts
+import highlight
+import i18n
+import models
+import store
+import yarrow
+import scaffold
+import std.fs
+import std.http.server
+import std.sql
+
+struct State { hits: Int }
+
+derive Clone for State
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn home(state: view State) -> ui.Node {
+  var screen = ui.stack()
+  var go = ui.element("button", "go")
+  go.set("type", "button")
+  go.hotkey("Ctrl+k", "go")
+  go.on_mount("seen")
+  go.on_unmount("gone")
+  go.every(10, "tick")
+  go.throttle(200)
+  go.pointer()
+  go.loading()
+  go.on_paste("pasted")
+  screen.append(move go)
+  return move screen
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.hits = self.hits + 1
+    return Ok(true)
+  }
+
+  fn title(view self, page: view String) -> Option<String> { return Some("Cart ({self.hits})") }
+
+  fn effects(view self, page: view String, event: view yarrow.Event) -> List<yarrow.Effect> {
+    var out = List<yarrow.Effect>.new()
+    out.push(yarrow.Effect.Toast(String.from("saved")))
+    out.push(yarrow.Effect.Alert(String.from("a&b")))
+    out.push(yarrow.Effect.SetValue(String.from("q"), String.from("")))
+    out.push(yarrow.Effect.Call(String.from("chart"), String.from("1 2")))
+    return move out
+  }
+}
+
+fn start() -> State { return State { hits: 0 } }
+
+fn report(text: view String) {
+  match fs.write("/tmp/yarrow-round5-report", text) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+fn site() -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home)
+  var app = yarrow.app(move routes, start, String.from(KEY)).unwrap()
+  assert(app.meta("theme-color", "#fff \"x\""))
+  assert(!app.meta("a b", "x"))
+  assert(app.meta_property("og:title", "T"))
+  assert(app.link_tag("manifest", "/assets/app.webmanifest"))
+  assert(app.link_tag("canonical", "https://example.org/"))
+  assert(!app.link_tag("icon", "https://example.org/i.png"))
+  assert(!app.link_tag("stylesheet", "/a.css"))
+  assert(app.stylesheet("/assets/app.css"))
+  assert(app.script("/assets/app.js"))
+  assert(!app.script("https://example.org/x.js"))
+  app.on_browser_error(report)
+  return move app
+}
+
+fn has(page: view String, part: view String) {
+  if !page.contains(part) { print("missing: {part}") }
+  assert(page.contains(part))
+}
+
+test "the head carries the tags, the title of the state and the script with the nonce" {
+  let client = server.test_client(site())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  has(page.body, "<title>Cart (0)</title>")
+  has(page.body, "<meta name=\"theme-color\" content=\"#fff &quot;x&quot;\">")
+  has(page.body, "<meta property=\"og:title\" content=\"T\">")
+  has(page.body, "<link rel=\"stylesheet\" href=\"/assets/app.css\">")
+  has(page.body, "src=\"/assets/app.js\" defer></script></head>")
+  has(page.body, "<main id=\"rx-root\" data-rx-report")
+  has(page.body, "data-rx-hotkey=\"Ctrl+k\"")
+  has(page.body, "data-rx-every=\"500\"")
+  has(page.body, "data-rx-once=\"1\" data-rx-loading=\"1\"")
+  let policy = testing.header(page, "Content-Security-Policy")
+  has(policy, "style-src 'unsafe-inline' 'self';")
+  let at = policy.find("'nonce-")
+  has(page.body, "<script nonce=\"{policy.slice(at + 7, at + 55)}\" src=")
+}
+
+test "events answer with the new effects and the title" {
+  let client = server.test_client(site())
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  let answer = testing.send(client, visitor, "/", "click", "go", "")
+  assert(answer.status == 200)
+  assert(testing.header(answer, "X-Yarrow-Do").eq("toast=saved&alert=a%26b&set=q&as=&call=chart&as=1%202&title=Cart%20%281%29"))
+}
+
+test "a browser's report arrives clean, only from this site" {
+  let client = server.test_client(site())
+  let body = String.from("/ boom\nat x")
+  let raw = "POST /_yarrow/error HTTP/1.1\r\nHost: localhost\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+  assert(client.request(raw).unwrap().status == 204)
+  assert(fs.read_to_string("/tmp/yarrow-round5-report").unwrap().eq("/ boom at x"))
+  let other = "POST /_yarrow/error HTTP/1.1\r\nHost: localhost\r\nOrigin: https://else.example\r\nContent-Length: 1\r\n\r\nx"
+  assert(client.request(other).unwrap().status == 403)
+  for i in 0..59 { let taken = client.request(raw).unwrap() }
+  assert(client.request(raw).unwrap().status == 429)
+}
+
+test "widgets draw what they say" {
+  var rows = List<List<String>>.new()
+  var row = List<String>.new()
+  row.push(String.from("a:1"))
+  row.push(String.from("<b>"))
+  rows.push(move row)
+  var headers = List<String>.new()
+  headers.push(String.from("id"))
+  headers.push(String.from("name"))
+  let grid = ui.render(widgets.data_editor("cell", headers, rows))
+  has(grid, "data-rx-change=\"cell:1:a:1\"")
+  has(grid, "value=\"&lt;b&gt;\"")
+  match widgets.edited("cell", "cell:1:a:1") {
+    Some(found) => { assert(found.0 == 1 && found.1.eq("a:1")) }
+    None => { assert(false) }
+  }
+  assert(widgets.edited("cell", "cell:x:1").is_none())
+  assert(widgets.edited("cell", "other:1:1").is_none())
+  has(ui.render(widgets.columns(1, 2, 40)), "--rx-c1:1;--rx-c2:2;--rx-c3:12")
+  has(ui.render(widgets.video("javascript:x")), "<video controls=\"controls\"")
+  has(ui.render(widgets.accordion_item("faq", "Q", ui.text("A"))), "<details name=\"faq\"><summary>Q</summary>A</details>")
+  has(ui.render(widgets.context_menu()), "class=\"rx-context\" hidden=\"hidden\"")
+  assert(widgets.format_time(0, -300, "YYYY-MM-DD HH:mm:ss").eq("1969-12-31 19:00:00"))
+  assert(widgets.relative_time(1000, 1010).eq("just now"))
+  assert(widgets.relative_time(0, 3600).eq("1 hour ago"))
+  assert(widgets.relative_time(200000, 0).eq("in 2 days"))
+  has(ui.render(highlight.block("let a = \"<x>\" // c", "yerux")), "<span class=\"rx-tok-s\">&quot;&lt;x&gt;&quot;</span> <span class=\"rx-tok-c\">// c</span>")
+  has(ui.render(highlight.block("SELECT 1", "sql")), "<span class=\"rx-tok-k\">SELECT</span>")
+  has(ui.render(highlight.block("<x>", "cobol")), "<pre><code>&lt;x&gt;</code></pre>")
+}
+
+fn numbers(a: Int, b: Int, c: Int) -> List<Int> {
+  var out = List<Int>.new()
+  out.push(a)
+  out.push(b)
+  out.push(c)
+  return move out
+}
+
+test "charts carry axes, a legend and a note on each mark" {
+  var labels = List<String>.new()
+  labels.push(String.from("<jan>"))
+  var data = List<List<Int>>.new()
+  data.push(numbers(4, -1, 2))
+  let lines = ui.render(charts.series("sales", labels, labels, data))
+  has(lines, "<title>&lt;jan&gt;, &lt;jan&gt;: 4</title>")
+  has(lines, "<figcaption class=\"rx-legend\">")
+  has(lines, ">4</text>")
+  has(ui.render(charts.composed("c", labels, "b", numbers(1, 2, 3), "l", numbers(3, 2, 1))), "<title>b, &lt;jan&gt;: 1</title>")
+  has(ui.render(charts.scatter("s", numbers(1, 2, 4), numbers(4, 2, 1))), "<title>4, 1</title>")
+  has(ui.render(charts.radar("r", labels, numbers(1, 2, 3))), "<polygon")
+  has(ui.render(charts.radial_bar("q", labels, numbers(1, 2, 3), 0)), "stroke-width=\"6\"")
+  has(ui.render(charts.funnel("f", labels, numbers(3, 2, 1))), "<rect x=\"10\"")
+  has(ui.render(charts.treemap("t", labels, numbers(3, 2, 1))), "<rect x=\"2\" y=\"2\"")
+  let nothing = ui.render(charts.treemap("t", labels, List<Int>.new()))
+  assert(!nothing.contains("<rect"))
+}
+
+test "texts fall back and the browser's languages are weighed" {
+  var texts = i18n.catalog("en")
+  texts.add("en", "hello", "Hello %1, %2")
+  texts.add("es", "hello", "Hola %1, %2")
+  texts.add("en", "bye", "Bye")
+  var who = List<String>.new()
+  who.push(String.from("%2"))
+  who.push(String.from("Lu"))
+  assert(texts.format("es-CO", "hello", who).eq("Hola %2, Lu"))
+  assert(texts.get("es", "bye").eq("Bye"))
+  assert(texts.get("es", "missing").eq("missing"))
+  assert(texts.negotiate("fr-FR, es-CO;q=0.8, en;q=0.5").eq("es"))
+  assert(texts.negotiate("es;q=0.1, en;q=1.0").eq("en"))
+  assert(texts.negotiate("zz").eq("en"))
+}
+
+test "migrations are written from the models, run and told apart" {
+  let folder = "/tmp/yarrow-round5-migrations"
+  match fs.remove_dir_all(folder) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  let path = "/tmp/yarrow-round5-models.db"
+  match fs.remove_file(path) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  let db = store.open(path).unwrap()
+  var people = models.model("people")
+  people.add(models.text("name").required())
+  var list = List<models.Model>.new()
+  list.push(people.clone())
+  assert(models.command(db, list, folder, one("init")) == 0)
+  assert(fs.exists("{folder}/0001_initial.sql"))
+  // it did not run yet, so nothing more is written
+  assert(models.command(db, list, folder, one("makemigrations")) == 1)
+  assert(models.command(db, list, folder, one("migrate")) == 0)
+  people.add(models.integer("age"))
+  var more = List<models.Model>.new()
+  more.push(move people)
+  assert(models.command(db, more, folder, one("makemigrations")) == 0)
+  assert(fs.read_to_string("{folder}/0002_change.sql").unwrap().contains("ADD COLUMN age INTEGER;"))
+  assert(models.command(db, more, folder, one("migrate")) == 0)
+  assert(models.current_version(db).unwrap() == 2)
+  assert(models.pending(db, more).unwrap().len() == 0)
+  assert(models.command(db, more, folder, one("status")) == 0)
+  assert(models.command(db, more, folder, one("drop")) == 2)
+}
+
+fn one(word: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(word.clone())
+  return move out
+}
+
+test "new writes a project once" {
+  let folder = "/tmp/yarrow-round5-new"
+  match fs.remove_dir_all(folder) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  assert(scaffold.write(folder).unwrap().len() == 2)
+  assert(fs.read_to_string("{folder}/src/main.yx").unwrap().contains("impl yarrow.State for State {{"))
+  assert(scaffold.write(folder).is_err())
+}

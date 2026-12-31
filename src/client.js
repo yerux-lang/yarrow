@@ -143,7 +143,7 @@
     for (const [kind, value] of new URLSearchParams(header)) {
       if (kind === 'as') {
         const last = list[list.length - 1];
-        if (last && last.kind === 'download') last.name = value;
+        if (last && ['download', 'set', 'call'].includes(last.kind)) last.name = value;
       } else list.push({ kind, value });
     }
     return list;
@@ -166,6 +166,12 @@
       } else if (kind === 'download') {
         if (value.startsWith('/') && !value.startsWith('//')) env.download(value, name || '');
       } else if (kind === 'title') env.title(value);
+      else if (kind === 'toast') env.toast(value);
+      else if (kind === 'alert') env.alert(value);
+      else if (kind === 'set') {
+        const item = find(value);
+        if (item) item.value = name || '';
+      } else if (kind === 'call') env.call(value, name || '');
       else if (/^https?:\/\//i.test(value)) {
         if (kind === 'visit') env.visit(value);
         else if (kind === 'open') env.open(value);
@@ -211,8 +217,66 @@
     };
   }
 
+  // The name a shortcut is compared by: the modifiers held and the key, in lower case.
+  function keyName(event) {
+    const key = event.key || '';
+    let name = '';
+    if (event.ctrlKey) name += 'ctrl+';
+    if (event.altKey) name += 'alt+';
+    if (event.metaKey) name += 'meta+';
+    if (event.shiftKey && key.length > 1) name += 'shift+';
+    return name + key.toLowerCase();
+  }
+
+  // Whether a shortcut may fire from where the focus is: a plain character belongs to the field being typed in.
+  function shortcutAllowed(event) {
+    if (event.isComposing || event.defaultPrevented) return false;
+    if (event.ctrlKey || event.altKey || event.metaKey || (event.key || '').length > 1) return true;
+    const at = event.target;
+    return !(at && (at.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.nodeName)));
+  }
+
+  // Whether an event of `item` comes too soon after the last one (`data-rx-throttle`).
+  function throttled(item, last, now) {
+    const pause = Number(item && item.getAttribute && item.getAttribute('data-rx-throttle')) || 0;
+    if (pause <= 0) return false;
+    if (last.has(item) && now - last.get(item) < pause) return true;
+    last.set(item, now);
+    return false;
+  }
+
+  // The fields of a click on an element that asks where it was (`data-rx-pointer`).
+  function pointerFields(event, box) {
+    const held = key => (key ? '1' : '');
+    return [['x', String(Math.round(event.clientX - box.left))], ['y', String(Math.round(event.clientY - box.top))],
+      ['shift', held(event.shiftKey)], ['ctrl', held(event.ctrlKey)], ['alt', held(event.altKey)], ['meta', held(event.metaKey)]];
+  }
+
+  // Compares the elements that have `mount` or `unmount` actions now with those `known`: the actions to send.
+  function lifecycle(known, present) {
+    const sent = [];
+    const here = new Set(present);
+    for (const [item, was] of Array.from(known)) {
+      const same_ = here.has(item) && item.getAttribute('data-rx-mount') === was.mount;
+      if (same_) continue;
+      known.delete(item);
+      if (was.unmount) sent.push(was.unmount);
+    }
+    for (const item of present) {
+      const mount = item.getAttribute('data-rx-mount');
+      const unmount = item.getAttribute('data-rx-unmount');
+      if (known.has(item)) {
+        known.get(item).unmount = unmount;
+        continue;
+      }
+      known.set(item, { mount, unmount });
+      if (mount) sent.push(mount);
+    }
+    return sent;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
+    module.exports = { keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
@@ -225,6 +289,48 @@
     const template = document.createElement('template');
     template.innerHTML = html;
     morph(root, template.content, mode, document.activeElement);
+    settled();
+  }
+
+  // elements with `mount` or `unmount` actions that are in the page, and the timers of `every`
+  const known = new Map();
+  const ticking = new Map();
+  let mounts = 0;
+
+  function act(action, value) {
+    send('click', action, value || '', null);
+  }
+
+  // After the page changed: send what appeared or left, and start or stop the timers.
+  function settled() {
+    for (const action of lifecycle(known, Array.from(root.querySelectorAll('[data-rx-mount],[data-rx-unmount]')))) {
+      // an action that makes its element again each time must not run for ever
+      if (mounts++ < 100) act(action);
+    }
+    const present = new Set(root.querySelectorAll('[data-rx-every]'));
+    for (const [item, timer] of Array.from(ticking)) {
+      if (present.has(item)) continue;
+      clearInterval(timer);
+      ticking.delete(item);
+    }
+    for (const item of present) {
+      if (ticking.has(item)) continue;
+      let waiting = false;
+      ticking.set(item, setInterval(() => {
+        if (document.hidden || waiting || !root.contains(item)) return;
+        waiting = true;
+        act(item.getAttribute('data-rx-every-action'));
+        pending = pending.then(() => { waiting = false; });
+      }, Math.max(500, Number(item.getAttribute('data-rx-every')) || 500)));
+    }
+  }
+
+  // Before another page takes this one's place.
+  function leaving() {
+    for (const action of lifecycle(known, [])) act(action);
+    for (const timer of ticking.values()) clearInterval(timer);
+    ticking.clear();
+    mounts = 0;
   }
 
   let source = null;
@@ -309,6 +415,7 @@
   // Shows another page of the application in place of this one.
   function visit(href, push) {
     forget();
+    leaving();
     pending = pending.then(async () => {
       try {
         const response = await fetch(href, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
@@ -331,6 +438,7 @@
         else root.removeAttribute('data-rx-store');
         listen();
         recall();
+        settled();
         if (push) window.scrollTo(0, 0);
       } catch (_) {
         location.assign(href);
@@ -360,6 +468,8 @@
 
   // elements marked `once` whose event is on its way
   const busy = new Set();
+  // when each throttled element last sent
+  const last = new WeakMap();
   const env = {
     root,
     get clipboard() { return navigator.clipboard; },
@@ -373,6 +483,22 @@
       link.remove();
     },
     title: value => { document.title = value; },
+    toast(message) {
+      const note = document.createElement('div');
+      note.className = 'rx-toast';
+      note.setAttribute('role', 'status');
+      note.textContent = message;
+      let box = document.getElementById('rx-toasts');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'rx-toasts';
+        document.body.appendChild(box);
+      }
+      box.appendChild(note);
+      setTimeout(() => note.remove(), 4000);
+    },
+    alert: message => window.alert(message),
+    call: (name, value) => window.dispatchEvent(new CustomEvent('yarrow:call', { detail: { name, value } })),
     visit: url => location.assign(url),
     open: url => window.open(url, '_blank', 'noopener,noreferrer')
   };
@@ -382,6 +508,7 @@
   function send(kind, action, value, form, extra, source_item) {
     const held = source_item && source_item.hasAttribute('data-rx-once') ? source_item : null;
     if (held) busy.add(held);
+    const waits = held && held.hasAttribute('data-rx-loading') ? held : null;
     // a form with a file chooser goes as multipart, any other one urlencoded
     const files = form && form.querySelector('input[type=file]');
     const fields = files ? new FormData(form) : form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
@@ -391,13 +518,27 @@
     fields.set('__rx_value', value);
     fields.set('__rx_token', root.dataset.rxToken);
     const path = location.pathname + location.search;
+    const locked = waits ? (waits.nodeName === 'FORM' ? Array.from(waits.querySelectorAll('button')) : [waits]).filter(b => !b.disabled) : [];
+    for (const button of locked) {
+      button.disabled = true;
+      button.classList.add('rx-loading');
+    }
+    const chosen = files && Array.from(form.querySelectorAll('input[type=file]')).some(input => input.files && input.files.length);
+    const release = () => {
+      for (const button of locked) {
+        button.disabled = false;
+        button.classList.remove('rx-loading');
+      }
+      busy.delete(held);
+    };
     pending = pending.then(async () => {
       // the visitor left the page the event came from
-      if (path !== location.pathname + location.search) { busy.delete(held); return; }
+      if (path !== location.pathname + location.search) { release(); return; }
       root.setAttribute('aria-busy', 'true');
       status.textContent = '';
       try {
-        const response = await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
+        const response = chosen && window.XMLHttpRequest ? await uploaded(path, fields) :
+          await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
         offline.back();
         const token = response.headers.get('X-Yarrow-Token');
         if (token) root.dataset.rxToken = token;
@@ -419,22 +560,64 @@
           swap(await response.text(), kind);
           perform(asked, env);
         }
-      } catch (_) {
-        status.textContent = 'Could not send the event.';
-        offline.lost(0);
+      } catch (problem) {
+        if (problem && problem.cancelled) status.textContent = 'Upload cancelled.';
+        else {
+          status.textContent = 'Could not send the event.';
+          offline.lost(0);
+        }
       } finally {
         root.removeAttribute('aria-busy');
-        busy.delete(held);
+        release();
       }
+    });
+  }
+
+  // A form with files goes with XMLHttpRequest, which says how much was sent; a bar with a button to give up.
+  function uploaded(path, body) {
+    return new Promise((done, fail) => {
+      const request = new XMLHttpRequest();
+      const box = document.createElement('div');
+      box.className = 'rx-toast';
+      const bar = document.createElement('progress');
+      bar.max = 1;
+      bar.value = 0;
+      bar.setAttribute('aria-label', 'Upload');
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => request.abort());
+      box.appendChild(bar);
+      box.appendChild(cancel);
+      document.body.appendChild(box);
+      const end = () => box.remove();
+      request.upload.addEventListener('progress', event => {
+        if (event.lengthComputable) bar.value = event.loaded / event.total;
+      });
+      request.addEventListener('load', () => {
+        end();
+        done({
+          ok: request.status >= 200 && request.status < 300,
+          status: request.status,
+          headers: { get: name => request.getResponseHeader(name) },
+          text: () => Promise.resolve(request.responseText)
+        });
+      });
+      request.addEventListener('error', () => { end(); fail(new Error('not sent')); });
+      request.addEventListener('abort', () => { end(); fail({ cancelled: true }); });
+      request.open('POST', path);
+      request.send(body);
     });
   }
 
   function changed(item) {
     const value = item.type === 'checkbox' ? (item.checked ? 'on' : '') : item.value;
-    if (item.dataset.rxChange) send('change', item.dataset.rxChange, value, null);
+    if (item.dataset.rxChange && !throttled(item, last, Date.now())) send('change', item.dataset.rxChange, value, null);
   }
 
   root.addEventListener('click', event => {
+    if (event.target.closest('[data-rx-prevent]')) event.preventDefault();
+    if (event.target.closest('[data-rx-color-toggle]')) toggleColors();
     const href = localTarget(event.target.closest('a[href]'), event);
     if (href) {
       event.preventDefault();
@@ -444,7 +627,9 @@
     const item = event.target.closest('[data-rx-click]');
     if (!item) return;
     if (!mayAct(item, busy, text => window.confirm(text))) { event.preventDefault(); return; }
-    send('click', item.dataset.rxClick, item.dataset.rxValue, null, null, item);
+    if (throttled(item, last, Date.now())) return;
+    const extra = item.hasAttribute('data-rx-pointer') ? pointerFields(event, item.getBoundingClientRect()) : null;
+    send('click', item.dataset.rxClick, item.dataset.rxValue || '', null, extra, item);
   });
   root.addEventListener('change', event => {
     const item = event.target;
@@ -473,6 +658,17 @@
       }
       return;
     }
+    if (event.key === 'Escape' && closeMenus()) return;
+    if (shortcutAllowed(event)) {
+      const name = keyName(event);
+      const owner = Array.from(root.querySelectorAll('[data-rx-hotkey]'))
+        .find(item => item.getAttribute('data-rx-hotkey').toLowerCase() === name);
+      if (owner) {
+        event.preventDefault();
+        if (!throttled(owner, last, Date.now())) act(owner.getAttribute('data-rx-hotkey-action'));
+        return;
+      }
+    }
     if (event.key === 'Escape') {
       if (overlay) send('click', overlay.dataset.rxEscape, '', null);
       return;
@@ -500,5 +696,68 @@
     forget();
     send('submit', form.dataset.rxSubmit, '', form, null, form);
   });
+  function closeMenus() {
+    let closed = false;
+    for (const menu of root.querySelectorAll('.rx-context')) {
+      if (menu.hidden) continue;
+      menu.hidden = true;
+      closed = true;
+    }
+    return closed;
+  }
+  document.addEventListener('click', () => closeMenus());
+  root.addEventListener('contextmenu', event => {
+    const area = event.target.closest('[data-rx-context]');
+    const menu = area && area.querySelector('.rx-context');
+    if (!menu) return;
+    event.preventDefault();
+    closeMenus();
+    menu.hidden = false;
+    menu.style.left = event.clientX + 'px';
+    menu.style.top = event.clientY + 'px';
+  });
+
+  function toggleColors() {
+    const page = document.documentElement;
+    const now = page.getAttribute('data-theme') ||
+      (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const next = now === 'dark' ? 'light' : 'dark';
+    page.setAttribute('data-theme', next);
+    try { window.localStorage.setItem('rx:__theme', next); } catch (_) {}
+  }
+  try {
+    const chosen = window.localStorage.getItem('rx:__theme');
+    if (chosen === 'light' || chosen === 'dark') document.documentElement.setAttribute('data-theme', chosen);
+  } catch (_) {}
+
+  root.addEventListener('paste', event => {
+    const item = event.target.closest && event.target.closest('[data-rx-paste]');
+    if (!item || !event.clipboardData) return;
+    act(item.getAttribute('data-rx-paste'), event.clipboardData.getData('text').slice(0, 8000));
+  });
+  root.addEventListener('dragover', event => {
+    if (event.target.closest && event.target.closest('[data-rx-drop]')) event.preventDefault();
+  });
+  root.addEventListener('drop', event => {
+    const area = event.target.closest && event.target.closest('[data-rx-drop]');
+    const input = area && area.querySelector('input[type=file]');
+    if (!input || !event.dataTransfer || !event.dataTransfer.files.length) return;
+    event.preventDefault();
+    input.files = event.dataTransfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  // errors of this script or the page's own go to `App.on_browser_error`, a few for each page load
+  if (root.hasAttribute('data-rx-report')) {
+    let reports = 0;
+    const tell = text => {
+      if (reports++ >= 5) return;
+      fetch('/_yarrow/error', { method: 'POST', body: String(text).slice(0, 2000), credentials: 'same-origin' }).catch(() => {});
+    };
+    window.addEventListener('error', event => tell(location.pathname + ' ' + event.message + ' ' + (event.filename || '') + ':' + (event.lineno || 0)));
+    window.addEventListener('unhandledrejection', event => tell(location.pathname + ' ' + (event.reason && event.reason.stack || event.reason)));
+  }
+
   recall();
+  settled();
 })();

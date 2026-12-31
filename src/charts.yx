@@ -1,0 +1,313 @@
+// yarrow.charts: drawings in SVG made on the server, with axes, legends and a note on each mark when the pointer
+// rests on it. Values are whole numbers.
+import ui
+
+const PAINT: String = "#3b5bdb #e8590c #2b8a3e #ae3ec9 #e03131 #0c8599 #f08c00 #5f3dc4"
+
+fn colour(i: Int) -> String {
+  let all = PAINT.split(" ")
+  return String.from(all.at(i % all.len()))
+}
+
+fn shape(tag: view String, value: view String, attributes: view List<(String, String)>) -> ui.Node {
+  var out = ui.element(tag, value)
+  for i in 0..attributes.len() { out.set(attributes.at(i).0, attributes.at(i).1) }
+  return move out
+}
+
+fn pair(name: view String, value: view String) -> (String, String) { return (name.clone(), value.clone()) }
+
+fn attrs(a: view String, b: view String, c: view String, d: view String) -> List<(String, String)> {
+  let names = a.split(" ")
+  var values = List<String>.new()
+  values.push(b.clone())
+  values.push(c.clone())
+  values.push(d.clone())
+  var out = List<(String, String)>.new()
+  for i in 0..names.len() { out.push((String.from(names.at(i)), values.at(i).clone())) }
+  return move out
+}
+
+fn note(on: mut ui.Node, words: view String) { on.append(ui.element("title", words)) }
+
+fn frame(label: view String) -> ui.Node {
+  var out = ui.element("svg", "")
+  out.styled(ui.props("rx-chart", ""))
+  out.set("viewbox", "0 0 320 180")
+  out.set("role", "img")
+  out.set("aria-label", label)
+  return move out
+}
+
+fn words(x: Int, y: Int, anchor: view String, text: view String) -> ui.Node {
+  return shape("text", text, attrs("x y text-anchor", "{x}", "{y}", anchor))
+}
+
+fn line(x1: Int, y1: Int, x2: Int, y2: Int) -> ui.Node {
+  var out = shape("line", "", attrs("x1 y1 x2", "{x1}", "{y1}", "{x2}"))
+  out.set("y2", "{y2}")
+  out.set("stroke", "currentColor")
+  out.set("stroke-opacity", "0.25")
+  return move out
+}
+
+fn dot(x: Int, y: Int, paint: view String, told: view String) -> ui.Node {
+  var out = shape("circle", "", attrs("cx cy r", "{x}", "{y}", "3"))
+  out.set("fill", paint)
+  out.set("stroke", paint)
+  note(out, told)
+  return move out
+}
+
+fn bar(x: Int, y: Int, width: Int, height: Int, paint: view String, told: view String) -> ui.Node {
+  var out = shape("rect", "", attrs("x y width", "{x}", "{y}", "{width}"))
+  out.set("height", "{height}")
+  out.set("fill", paint)
+  out.set("stroke", "none")
+  note(out, told)
+  return move out
+}
+
+fn at_least_zero(value: Int) -> Int { return if value < 0 { 0 } else { value } }
+
+fn highest(values: view List<Int>) -> Int {
+  var top = 1
+  for i in 0..values.len() { if values.at(i) > top { top = values.at(i) } }
+  return top
+}
+
+fn named(labels: view List<String>, i: Int) -> String {
+  if i < labels.len() { return labels.at(i).clone() }
+  return "{i + 1}"
+}
+
+// the grid lines and their values, from 0 to `top`, in the area x 34..314, y 10..150
+fn grid(out: mut ui.Node, top: Int) {
+  for k in 0..5 {
+    let y = 150 - k * 35
+    out.append(line(34, y, 314, y))
+    out.append(words(30, y + 4, "end", "{top * k / 4}"))
+  }
+}
+
+fn height_of(value: Int, top: Int) -> Int { return at_least_zero(value) * 140 / top }
+
+fn chart_with_legend(drawing: ui.Node, names: view List<String>) -> ui.Node {
+  var out = ui.element("figure", "")
+  out.append(move drawing)
+  var legend = ui.element("figcaption", "")
+  legend.styled(ui.props("rx-legend", ""))
+  for i in 0..names.len() {
+    var entry = ui.element("span", names.at(i))
+    entry.styled(ui.props("", "--rx-swatch:{colour(i)}"))
+    legend.append(move entry)
+  }
+  out.append(move legend)
+  return move out
+}
+
+/// Several series of lines over the same labels, with a value axis, a legend and the value of each point on hover.
+/// Negative values count as 0.
+pub fn series(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node {
+  var out = frame(label)
+  var top = 1
+  var count = 0
+  for s in 0..data.len() {
+    let most = highest(data.at(s))
+    if most > top { top = most }
+    if data.at(s).len() > count { count = data.at(s).len() }
+  }
+  grid(out, top)
+  let span = if count > 1 { count - 1 } else { 1 }
+  for i in 0..count { out.append(words(40 + i * 268 / span, 166, "middle", named(labels, i))) }
+  for s in 0..data.len() {
+    var points = String.new()
+    for i in 0..data.at(s).len() { points.push_str("{40 + i * 268 / span},{150 - height_of(data.at(s).at(i), top)} ") }
+    var path = ui.element("polyline", "")
+    path.set("points", String.from(points.trim()))
+    path.set("stroke", colour(s))
+    out.append(move path)
+    for i in 0..data.at(s).len() {
+      let told = "{named(names, s)}, {named(labels, i)}: {data.at(s).at(i)}"
+      out.append(dot(40 + i * 268 / span, 150 - height_of(data.at(s).at(i), top), colour(s), told))
+    }
+  }
+  return chart_with_legend(move out, names)
+}
+
+/// Bars and, over them, a line with the same value axis.
+pub fn composed(label: view String, labels: view List<String>, bar_name: view String, bars: view List<Int>, line_name: view String, trend: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  var top = highest(bars)
+  let other = highest(trend)
+  if other > top { top = other }
+  let count = if bars.len() > trend.len() { bars.len() } else { trend.len() }
+  grid(out, top)
+  let slot = if count > 0 { 280 / count } else { 280 }
+  let width = if slot > 4 { slot * 2 / 3 } else { 1 }
+  for i in 0..count { out.append(words(34 + i * slot + slot / 2, 166, "middle", named(labels, i))) }
+  for i in 0..bars.len() {
+    let tall = height_of(bars.at(i), top)
+    out.append(bar(34 + i * slot + (slot - width) / 2, 150 - tall, width, tall, colour(0), "{bar_name}, {named(labels, i)}: {bars.at(i)}"))
+  }
+  var points = String.new()
+  for i in 0..trend.len() { points.push_str("{34 + i * slot + slot / 2},{150 - height_of(trend.at(i), top)} ") }
+  var path = ui.element("polyline", "")
+  path.set("points", String.from(points.trim()))
+  path.set("stroke", colour(1))
+  out.append(move path)
+  for i in 0..trend.len() {
+    out.append(dot(34 + i * slot + slot / 2, 150 - height_of(trend.at(i), top), colour(1), "{line_name}, {named(labels, i)}: {trend.at(i)}"))
+  }
+  var names = List<String>.new()
+  names.push(bar_name.clone())
+  names.push(line_name.clone())
+  return chart_with_legend(move out, names)
+}
+
+/// A point for each pair of `xs` and `ys` (negative values count as 0), with an axis for each.
+pub fn scatter(label: view String, xs: view List<Int>, ys: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  let across = highest(xs)
+  let top = highest(ys)
+  grid(out, top)
+  for k in 0..5 { out.append(words(34 + k * 70, 166, "middle", "{across * k / 4}")) }
+  let count = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+  for i in 0..count {
+    out.append(dot(34 + at_least_zero(xs.at(i)) * 280 / across, 150 - height_of(ys.at(i), top), colour(0), "{xs.at(i)}, {ys.at(i)}"))
+  }
+  return move out
+}
+
+// sine of `degrees`, in thousandths, for 0 to 360 (Bhaskara's approximation, off by under 2 in a thousand)
+fn sine(degrees: Int) -> Int {
+  let turn = degrees % 360
+  let half = turn % 180
+  let top = 4 * half * (180 - half)
+  let value = top * 1000 / (40500 - half * (180 - half))
+  return if turn >= 180 { -value } else { value }
+}
+
+fn around(degrees: Int, radius: Int) -> (Int, Int) {
+  return (160 + radius * sine(degrees) / 1000, 90 - radius * sine(degrees + 90) / 1000)
+}
+
+/// A web with one axis for each value, from the middle out; at least 3 values.
+pub fn radar(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  let count = values.len()
+  if count < 3 { return move out }
+  let top = highest(values)
+  for ring in 1..5 {
+    var corners = String.new()
+    for i in 0..count {
+      let at = around(i * 360 / count, ring * 68 / 4)
+      corners.push_str("{at.0},{at.1} ")
+    }
+    var web = ui.element("polygon", "")
+    web.set("points", String.from(corners.trim()))
+    web.set("fill", "none")
+    web.set("stroke-opacity", "0.25")
+    out.append(move web)
+  }
+  var reach = String.new()
+  for i in 0..count {
+    let degrees = i * 360 / count
+    let end = around(degrees, 78)
+    let anchor = if degrees == 0 || degrees == 180 { "middle" } else if degrees < 180 { "start" } else { "end" }
+    out.append(words(end.0, end.1 + 4, anchor, named(labels, i)))
+    let at = around(degrees, at_least_zero(values.at(i)) * 68 / top)
+    reach.push_str("{at.0},{at.1} ")
+  }
+  var area = ui.element("polygon", "")
+  area.set("points", String.from(reach.trim()))
+  area.set("fill-opacity", "0.25")
+  out.append(move area)
+  for i in 0..count {
+    let at = around(i * 360 / count, at_least_zero(values.at(i)) * 68 / top)
+    out.append(dot(at.0, at.1, colour(0), "{named(labels, i)}: {values.at(i)}"))
+  }
+  return move out
+}
+
+/// Rings, one for each value, filled round as far as its share of `total`.
+pub fn radial_bar(label: view String, labels: view List<String>, values: view List<Int>, total: Int) -> ui.Node {
+  var out = frame(label)
+  let most = if total < 1 { highest(values) } else { total }
+  let count = if values.len() > 8 { 8 } else { values.len() }
+  for i in 0..count {
+    let radius = 80 - i * 9
+    let turned = if values.at(i) >= most { 360 } else { at_least_zero(values.at(i)) * 360 / most }
+    var points = String.new()
+    var degrees = 0
+    while degrees < turned {
+      let at = around(degrees, radius)
+      points.push_str("{at.0},{at.1} ")
+      degrees = degrees + 6
+    }
+    let last = around(turned, radius)
+    points.push_str("{last.0},{last.1}")
+    var arc = ui.element("polyline", "")
+    arc.set("points", points)
+    arc.set("fill", "none")
+    arc.set("stroke", colour(i))
+    arc.set("stroke-width", "6")
+    note(arc, "{named(labels, i)}: {values.at(i)}")
+    out.append(move arc)
+  }
+  var names = List<String>.new()
+  for i in 0..count { names.push(named(labels, i)) }
+  return chart_with_legend(move out, names)
+}
+
+/// Stages one under another, each as wide as its value, as the steps of a sale.
+pub fn funnel(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  if values.len() == 0 { return move out }
+  let top = highest(values)
+  let row = 176 / values.len()
+  let tall = if row > 2 { row - 2 } else { 1 }
+  for i in 0..values.len() {
+    let width = at_least_zero(values.at(i)) * 300 / top
+    out.append(bar(160 - width / 2, 2 + i * row, width, tall, colour(i), "{named(labels, i)}: {values.at(i)}"))
+    out.append(words(160, 2 + i * row + tall / 2 + 4, "middle", "{named(labels, i)} ({values.at(i)})"))
+  }
+  return move out
+}
+
+// splits `first..last` of the values over a rectangle, halving the weight each time along its longer side
+fn tile(out: mut ui.Node, labels: view List<String>, values: view List<Int>, first: Int, last: Int, x: Int, y: Int, width: Int, height: Int) {
+  if first >= last || width <= 0 || height <= 0 { return }
+  if last - first == 1 {
+    var block = bar(x, y, width, height, colour(first), "{named(labels, first)}: {values.at(first)}")
+    block.set("fill-opacity", "0.55")
+    out.append(move block)
+    if width > 40 && height > 14 { out.append(words(x + 4, y + 13, "start", named(labels, first))) }
+    return
+  }
+  var total = 0
+  for i in first..last { total = total + at_least_zero(values.at(i)) }
+  if total == 0 { return }
+  var middle = first
+  var taken = 0
+  while middle < last - 1 && (middle == first || taken * 2 < total) {
+    taken = taken + at_least_zero(values.at(middle))
+    middle = middle + 1
+  }
+  if width >= height {
+    let share = width * taken / total
+    tile(out, labels, values, first, middle, x, y, share, height)
+    tile(out, labels, values, middle, last, x + share, y, width - share, height)
+  } else {
+    let share = height * taken / total
+    tile(out, labels, values, first, middle, x, y, width, share)
+    tile(out, labels, values, middle, last, x, y + share, width, height - share)
+  }
+}
+
+/// A rectangle cut into parts as large as each value. Give the values from the largest to the smallest.
+pub fn treemap(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node {
+  var out = frame(label)
+  tile(out, labels, values, 0, values.len(), 2, 2, 316, 176)
+  return move out
+}

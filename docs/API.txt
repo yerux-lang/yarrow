@@ -1,3 +1,10 @@
+charts: fn composed(label: view String, labels: view List<String>, bar_name: view String, bars: view List<Int>, line_name: view String, trend: view List<Int>) -> ui.Node
+charts: fn funnel(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
+charts: fn radar(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
+charts: fn radial_bar(label: view String, labels: view List<String>, values: view List<Int>, total: Int) -> ui.Node
+charts: fn scatter(label: view String, xs: view List<Int>, ys: view List<Int>) -> ui.Node
+charts: fn series(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node
+charts: fn treemap(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 deploy: fn write(directory: view String, program: view String, domain: view String, port: Int, largest: Int) -> Result<List<String>, String>
 forms: Field.fn rule(self, rule: Rule) -> Field
 forms: Form.fn add(mut self, field: Field)
@@ -31,6 +38,13 @@ forms: fn textarea(name: view String, label: view String) -> Field
 forms: fn toggle(name: view String, caption: view String) -> Field
 forms: struct Field
 forms: struct Form
+highlight: fn block(source: view String, language: view String) -> ui.Node
+i18n: Catalog.fn add(mut self, language: view String, key: view String, text: view String)
+i18n: Catalog.fn format(view self, language: view String, key: view String, arguments: view List<String>) -> String
+i18n: Catalog.fn get(view self, language: view String, key: view String) -> String
+i18n: Catalog.fn negotiate(view self, accept: view String) -> String
+i18n: fn catalog(fallback: view String) -> Catalog
+i18n: struct Catalog
 models: Column.fn default(self, value: sql.Value) -> Column
 models: Column.fn required(self) -> Column
 models: Column.fn unique(self) -> Column
@@ -67,9 +81,12 @@ models: Row.fn text(view self, name: view String) -> String
 models: enum Kind
 models: fn add_column(version: Int, table: view String, col: view Column) -> Migration
 models: fn blob(name: view String) -> Column
+models: fn command(db: view store.Db, list: view List<Model>, folder: view String, args: view List<String>) -> Int
 models: fn create_table(version: Int, model: view Model) -> Migration
 models: fn current_version(db: view store.Db) -> Result<Int, String>
+models: fn from_folder(folder: view String) -> Result<List<Migration>, String>
 models: fn integer(name: view String) -> Column
+models: fn make_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String) -> Result<String, String>
 models: fn migrate(db: view store.Db, list: view List<Migration>) -> Result<Int, String>
 models: fn migration(version: Int, name: view String) -> Migration
 models: fn model(table: view String) -> Model
@@ -80,6 +97,7 @@ models: struct Column
 models: struct Migration
 models: struct Model
 models: struct Row
+scaffold: fn write(directory: view String) -> Result<List<String>, String>
 sqlitestore: Db.fn advance_clock(view self, seconds: Int)
 sqlitestore: Db.fn atomically<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, String>) -> Result<T, String>
 sqlitestore: Db.fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, String>
@@ -148,17 +166,29 @@ testing: fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarro
 testing: struct Browser
 ui: Kind = TextNode, Div, Paragraph, Heading, Button, Input, Password, Select, Option, Form, Stack, Items, Item, Label, Link, Element
 ui: Node.fn append(mut self, child: Node)
+ui: Node.fn color_toggle(mut self)
 ui: Node.fn confirm(mut self, message: view String)
+ui: Node.fn context_area(mut self)
 ui: Node.fn debounce(mut self, milliseconds: Int)
+ui: Node.fn drop_area(mut self)
+ui: Node.fn every(mut self, milliseconds: Int, action: view String)
+ui: Node.fn hotkey(mut self, key: view String, action: view String)
 ui: Node.fn keyed(mut self, key: view String)
 ui: Node.fn live(mut self)
+ui: Node.fn loading(mut self)
 ui: Node.fn on_blur(mut self, action: view String)
 ui: Node.fn on_change(mut self, action: view String)
 ui: Node.fn on_escape(mut self, action: view String)
 ui: Node.fn on_key(mut self, key: view String, action: view String)
+ui: Node.fn on_mount(mut self, action: view String)
+ui: Node.fn on_paste(mut self, action: view String)
+ui: Node.fn on_unmount(mut self, action: view String)
 ui: Node.fn once(mut self)
+ui: Node.fn pointer(mut self)
+ui: Node.fn prevent_default(mut self)
 ui: Node.fn set(mut self, name: view String, value: view String)
 ui: Node.fn styled(mut self, settings: Props)
+ui: Node.fn throttle(mut self, milliseconds: Int)
 ui: enum Kind
 ui: fn button(label: view String, action: view String, value: view String) -> Node
 ui: fn div() -> Node
@@ -181,32 +211,55 @@ ui: fn stack() -> Node
 ui: fn text(value: view String) -> Node
 ui: struct Node
 ui: struct Props
+widgets: fn accordion_item(group: view String, title: view String, content: ui.Node) -> ui.Node
 widgets: fn area_chart(label: view String, values: view List<Int>) -> ui.Node
+widgets: fn aspect_ratio(width: Int, height: Int, content: ui.Node) -> ui.Node
+widgets: fn audio(source: view String) -> ui.Node
 widgets: fn avatar(name: view String) -> ui.Node
 widgets: fn badge(label: view String) -> ui.Node
 widgets: fn bar_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 widgets: fn bullets(lines: view List<String>) -> ui.Node
 widgets: fn callout(tone: view String, message: view String) -> ui.Node
 widgets: fn card(title: view String) -> ui.Node
+widgets: fn center() -> ui.Node
 widgets: fn checkbox(name: view String, caption: view String, checked: Bool, on_change: view String) -> ui.Node
+widgets: fn checkbox_card(name: view String, title: view String, about: view String, checked: Bool, on_change: view String) -> ui.Node
 widgets: fn code_block(source: view String) -> ui.Node
+widgets: fn color_mode_button(label: view String) -> ui.Node
+widgets: fn columns(narrow: Int, medium: Int, wide: Int) -> ui.Node
+widgets: fn container(width: Int) -> ui.Node
+widgets: fn context_menu() -> ui.Node
+widgets: fn data_editor(action: view String, headers: view List<String>, rows: view List<List<String>>) -> ui.Node
+widgets: fn data_list(rows: view List<(String, String)>) -> ui.Node
 widgets: fn disclosure(summary: view String) -> ui.Node
 widgets: fn divider() -> ui.Node
 widgets: fn drawer(title: view String, close: view String, content: ui.Node) -> ui.Node
+widgets: fn dropzone(name: view String, caption: view String) -> ui.Node
+widgets: fn edited(action: view String, sent: view String) -> Option<(Int, String)>
 widgets: fn file_input(name: view String) -> ui.Node
+widgets: fn format_time(seconds: Int, offset: Int, pattern: view String) -> String
 widgets: fn grid(columns: Int) -> ui.Node
 widgets: fn grid_auto(least: Int) -> ui.Node
+widgets: fn hover_card(content: ui.Node, card: ui.Node) -> ui.Node
 widgets: fn icon(name: view String, description: view String) -> ui.Node
 widgets: fn image(source: view String, alternative: view String) -> ui.Node
+widgets: fn inset(content: ui.Node) -> ui.Node
 widgets: fn line_chart(label: view String, values: view List<Int>) -> ui.Node
 widgets: fn markdown(source: view String) -> ui.Node
 widgets: fn menu(caption: view String) -> ui.Node
 widgets: fn modal(title: view String, close: view String, content: ui.Node) -> ui.Node
+widgets: fn narrow_only(content: ui.Node) -> ui.Node
 widgets: fn pie_chart(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
+widgets: fn popover(caption: view String, content: ui.Node) -> ui.Node
 widgets: fn progress(value: Int, total: Int) -> ui.Node
 widgets: fn quote(words: view String) -> ui.Node
+widgets: fn radio_card(name: view String, value: view String, title: view String, about: view String, checked: Bool, on_change: view String) -> ui.Node
 widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
+widgets: fn relative_time(seconds: Int, now: Int) -> String
 widgets: fn row() -> ui.Node
+widgets: fn scroll_area(height: Int, content: ui.Node) -> ui.Node
+widgets: fn section(title: view String) -> ui.Node
+widgets: fn segmented_control(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
 widgets: fn skeleton(lines: Int) -> ui.Node
 widgets: fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node
 widgets: fn spacer(size: Int) -> ui.Node
@@ -215,10 +268,14 @@ widgets: fn table(headers: view List<String>, rows: view List<List<String>>) -> 
 widgets: fn tabs(titles: view List<String>, selected: view String, action: view String) -> ui.Node
 widgets: fn textarea(name: view String, value: view String, on_change: view String) -> ui.Node
 widgets: fn theme_scope(mode: view String, content: ui.Node) -> ui.Node
+widgets: fn timestamp(seconds: Int, words: view String) -> ui.Node
 widgets: fn toast(message: view String) -> ui.Node
 widgets: fn tooltip(content: ui.Node, text: view String) -> ui.Node
+widgets: fn video(source: view String) -> ui.Node
+widgets: fn wide_only(content: ui.Node) -> ui.Node
 yarrow: App.fn after(mut self, finish: shared fn(view server.Request, mut server.Response))
 yarrow: App.fn allow_images(mut self)
+yarrow: App.fn allow_media(mut self)
 yarrow: App.fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) -> Result<Bool, String>
 yarrow: App.fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String>
 yarrow: App.fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>)
@@ -230,24 +287,34 @@ yarrow: App.fn language(mut self, code: view String) -> Bool
 yarrow: App.fn limit_sessions(mut self, count: Int)
 yarrow: App.fn limit_streams(mut self, count: Int)
 yarrow: App.fn limit_task_steps(mut self, count: Int)
+yarrow: App.fn link_tag(mut self, rel: view String, href: view String) -> Bool
 yarrow: App.fn live_for(mut self, milliseconds: Int)
 yarrow: App.fn max_upload(mut self, bytes: Int)
+yarrow: App.fn meta(mut self, name: view String, content: view String) -> Bool
+yarrow: App.fn meta_property(mut self, property: view String, content: view String) -> Bool
+yarrow: App.fn on_browser_error(mut self, report: shared fn(view String))
 yarrow: App.fn on_panic(mut self, report: shared fn(view S, view String))
 yarrow: App.fn on_start(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn on_stop(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn require_secure_cookies(mut self)
+yarrow: App.fn script(mut self, path: view String) -> Bool
+yarrow: App.fn stylesheet(mut self, path: view String) -> Bool
 yarrow: App.fn use_styles(mut self, css: view String) -> Bool
 yarrow: App.fn use_task_workers(mut self, count: Int)
 yarrow: App.fn use_theme(mut self, mode: view String, accent: view String) -> Bool
 yarrow: App.fn use_websocket(mut self)
 yarrow: Component.fn handle(mut self, event: view Event) -> Result<Bool, String>
 yarrow: Component.fn render(view self) -> ui.Node
+yarrow: Effect.Alert(String)
+yarrow: Effect.Call(String, String)
 yarrow: Effect.Copy(String)
 yarrow: Effect.Download(String, String)
 yarrow: Effect.Focus(String)
 yarrow: Effect.Open(String)
 yarrow: Effect.ScrollTo(String)
+yarrow: Effect.SetValue(String, String)
 yarrow: Effect.Title(String)
+yarrow: Effect.Toast(String)
 yarrow: Effect.Visit(String)
 yarrow: Event.fn field(view self, name: view String) -> Option<String>
 yarrow: Event.fn within(view self, key: view String) -> Option<Event>
@@ -278,6 +345,7 @@ yarrow: State.fn resume_session(mut self, sid: view String) -> Result<Bool, Stri
 yarrow: State.fn save_session(view self, sid: view String) -> Result<Bool, String>
 yarrow: State.fn task(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn then(view self, page: view String, event: view Event) -> Option<String>
+yarrow: State.fn title(view self, page: view String) -> Option<String>
 yarrow: State.fn update(mut self, page: view String, event: view Event) -> Result<Bool, String>
 yarrow: State.fn upload(mut self, page: view String, event: view Event, files: view List<Upload>) -> Result<Bool, String>
 yarrow: State.fn visited(mut self, page: view String, request: view server.Request) -> Result<Bool, String>

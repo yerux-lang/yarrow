@@ -86,7 +86,7 @@ pub fn select(name: view String, choices: view List<String>, selected: view Stri
   return move out
 }
 
-const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea th thead tr ul svg g rect line polyline circle text title polygon path "
+const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea th thead tr ul svg g rect line polyline circle text title polygon path video audio source dl time "
 
 /// Any element of a fixed list of HTML tags (no `script`, `style`, `iframe` or `form`), with `value` as its text.
 /// A tag outside the list becomes a `div`. Set its attributes with `Node.set`.
@@ -137,6 +137,63 @@ impl Node {
 
   /// Leaving this input sends `action` as a click, with its value as the event value.
   fn on_blur(mut self, action: view String) { self.attributes.push((String.from("data-rx-on-blur"), action.clone())) }
+
+  /// A shortcut for the whole page: pressing `key` sends `action` as a click wherever the focus is. `key` is as the
+  /// browser names it ("k", "/", "Escape", "F2"), after the modifiers held, in this order: "Ctrl+", "Alt+",
+  /// "Meta+", "Shift+" (Shift only with a named key). A plain character is ignored while the visitor types in a
+  /// field. One shortcut for each element.
+  fn hotkey(mut self, key: view String, action: view String) {
+    if key.is_empty() || key.len() > 40 { return }
+    self.attributes.push((String.from("data-rx-hotkey"), key.clone()))
+    self.attributes.push((String.from("data-rx-hotkey-action"), action.clone()))
+  }
+
+  /// Send `action` once when this element appears in the page: on the first view and after an update that adds it.
+  fn on_mount(mut self, action: view String) { self.attributes.push((String.from("data-rx-mount"), action.clone())) }
+
+  /// Send `action` when an update, or a move to another page of the application, takes this element away. Closing
+  /// the tab sends nothing.
+  fn on_unmount(mut self, action: view String) { self.attributes.push((String.from("data-rx-unmount"), action.clone())) }
+
+  /// Send `action` every so often (500 ms at least) while this element is in the page and the tab is visible: for
+  /// what must be asked again, as the progress of a job on a page that is not live.
+  fn every(mut self, milliseconds: Int, action: view String) {
+    let pause = if milliseconds < 500 { 500 } else { milliseconds }
+    self.attributes.push((String.from("data-rx-every"), "{pause}"))
+    self.attributes.push((String.from("data-rx-every-action"), action.clone()))
+  }
+
+  /// Pasting into this element sends `action` as a click with the pasted text (at most 8000 characters) as the
+  /// event value. The paste itself goes on as usual.
+  fn on_paste(mut self, action: view String) { self.attributes.push((String.from("data-rx-paste"), action.clone())) }
+
+  /// Events of this element are dropped when they come less than `milliseconds` after the last one sent.
+  fn throttle(mut self, milliseconds: Int) {
+    if milliseconds > 0 { self.attributes.push((String.from("data-rx-throttle"), "{milliseconds}")) }
+  }
+
+  /// Stops what the browser would do by itself on a click here (following a link, ticking a box).
+  fn prevent_default(mut self) { self.attributes.push((String.from("data-rx-prevent"), String.from("1"))) }
+
+  /// A click here also says where and with what held: the event fields `x` and `y` (pixels from the top left of the
+  /// element) and `shift`, `ctrl`, `alt`, `meta` ("1" when held).
+  fn pointer(mut self) { self.attributes.push((String.from("data-rx-pointer"), String.from("1"))) }
+
+  /// As `once`, and while the event is on its way the button (or the buttons of this form) is disabled and shows a
+  /// turning ring.
+  fn loading(mut self) {
+    self.once()
+    self.attributes.push((String.from("data-rx-loading"), String.from("1")))
+  }
+
+  /// Right click (or the context menu key) on this element shows its child made by `widgets.context_menu`.
+  fn context_area(mut self) { self.attributes.push((String.from("data-rx-context"), String.from("1"))) }
+
+  /// A click here switches between the light and dark colours and the browser remembers the choice.
+  fn color_toggle(mut self) { self.attributes.push((String.from("data-rx-color-toggle"), String.from("1"))) }
+
+  /// Files dragged onto this element go to the file chooser inside it.
+  fn drop_area(mut self) { self.attributes.push((String.from("data-rx-drop"), String.from("1"))) }
 
   /// As `live`, with your own pause in milliseconds (100 to 60000): a search that asks a database can wait longer.
   fn debounce(mut self, milliseconds: Int) {

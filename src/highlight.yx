@@ -1,0 +1,81 @@
+// yarrow.highlight: code with its keywords, strings, numbers and comments coloured, on the server.
+import ui
+
+const LONGEST: Int = 20000
+
+fn words_of(language: view String) -> String {
+  if language.eq("yerux") { return String.from(" as break const continue derive else enum false fn for if impl import in let match mut pub return scope self shared spawn struct trait true var view while ") }
+  if language.eq("javascript") { return String.from(" async await break case catch class const continue default delete do else export extends false finally for function if import in instanceof let new null of return static switch this throw true try typeof undefined var while yield ") }
+  if language.eq("python") { return String.from(" and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield ") }
+  if language.eq("sql") { return String.from(" select from where insert into values update set delete create table drop alter add index join left right inner outer on group by order having limit offset and or not null primary key unique references default as distinct union ") }
+  if language.eq("shell") { return String.from(" if then else elif fi for while do done case esac function in export local return set ") }
+  if language.eq("json") { return String.from(" true false null ") }
+  return String.new()
+}
+
+fn letter(b: Int) -> Bool { return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 }
+
+fn digit(b: Int) -> Bool { return b >= 48 && b <= 57 }
+
+fn painted(into: mut ui.Node, class_name: view String, words: view String) {
+  var span = ui.element("span", words)
+  span.styled(ui.props(class_name, ""))
+  into.append(move span)
+}
+
+/// A `pre` with `source` coloured for `language`: "yerux", "javascript", "python", "sql", "shell" or "json"; any
+/// other, or a text over 20000 bytes, is shown plain. It only colours words: it does not parse the language.
+pub fn block(source: view String, language: view String) -> ui.Node {
+  var code = ui.element("code", "")
+  let keywords = words_of(language)
+  if keywords.is_empty() || source.len() > LONGEST {
+    code.append(ui.text(source))
+  } else {
+    let slashes = language.eq("yerux") || language.eq("javascript")
+    let hashes = language.eq("python") || language.eq("shell")
+    let dashes = language.eq("sql")
+    var plain = 0
+    var i = 0
+    while i < source.len() {
+      let b = source.byte(i)
+      let after = if i + 1 < source.len() { source.byte(i + 1) } else { 0 }
+      var end = i
+      var class_name = String.new()
+      if (slashes && b == 47 && after == 47) || (hashes && b == 35) || (dashes && b == 45 && after == 45) {
+        while end < source.len() && source.byte(end) != 10 { end = end + 1 }
+        class_name = String.from("rx-tok-c")
+      } else if b == 34 || (b == 39 && !language.eq("yerux")) || (b == 96 && language.eq("javascript")) {
+        end = i + 1
+        while end < source.len() && source.byte(end) != b && source.byte(end) != 10 {
+          if source.byte(end) == 92 && end + 1 < source.len() { end = end + 1 }
+          end = end + 1
+        }
+        if end < source.len() && source.byte(end) == b { end = end + 1 }
+        class_name = String.from("rx-tok-s")
+      } else if digit(b) {
+        while end < source.len() && (digit(source.byte(end)) || letter(source.byte(end)) || source.byte(end) == 46) { end = end + 1 }
+        class_name = String.from("rx-tok-n")
+      } else if letter(b) {
+        while end < source.len() && (letter(source.byte(end)) || digit(source.byte(end))) { end = end + 1 }
+        var word = String.from(source.slice(i, end))
+        if dashes { word = word.to_lower() }
+        if keywords.contains(" {word} ") { class_name = String.from("rx-tok-k") } else {
+          i = end
+          continue
+        }
+      }
+      if class_name.is_empty() {
+        i = i + 1
+        continue
+      }
+      if i > plain { code.append(ui.text(String.from(source.slice(plain, i)))) }
+      painted(code, class_name, String.from(source.slice(i, end)))
+      i = end
+      plain = end
+    }
+    if source.len() > plain { code.append(ui.text(String.from(source.slice(plain, source.len())))) }
+  }
+  var out = ui.element("pre", "")
+  out.append(move code)
+  return move out
+}

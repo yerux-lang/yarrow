@@ -509,3 +509,21 @@ fn main() {}
 Keep the session id of a visitor secret and unguessable (`std.crypto.random_hex`): whoever holds it can read the
 session. Call `Sessions.sweep` now and then to delete the expired ones. Do database work in `State.prepare` or
 `load`, which run outside the session lock, never in `update`.
+
+## Events of the browser, the head of a page and your own script
+
+A node asks for more than clicks: `hotkey("Ctrl+k", "search")` is a shortcut of the page, `on_mount` and
+`on_unmount` say when an element comes and goes, `every(2000, "refresh")` asks again while the tab is visible,
+`pointer()` adds where the click was, `loading()` disables a button while its event is on the way. The effects of
+`State.effects` show a toast or an alert, write a field, or hand a value to your script.
+
+`App.meta`, `meta_property`, `link_tag` and `stylesheet` fill the head of every page and `State.title` names the tab.
+`App.script("/assets/app.js")` loads a script of yours; it hears `Effect.Call` as the window event `yarrow:call`.
+`App.on_browser_error` receives what fails in a visitor's browser.
+
+## Database commands
+
+Call `models.command(db, list, "migrations", rest)` when the first argument of your program is `db`, `rest` being
+what follows. `db init` writes `migrations/0001_initial.sql` from your models, `db migrate` runs what did not run,
+`db makemigrations add_age` writes the next file with the tables and columns the database lacks, and `db status`
+says where it is. Read a written migration before running it: a renamed column looks like a new one.

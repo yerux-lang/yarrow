@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Browser events: `Node.hotkey`, `on_mount`, `on_unmount`, `every`, `on_paste`, `throttle`, `prevent_default`,
+  `pointer`, `loading`, `context_area`, `color_toggle`, `drop_area`. Uploads show their progress and can be given up.
+- Effects: `Toast`, `Alert`, `SetValue`, `Call`. An exhaustive `match` on `Effect` needs the four new arms.
+- `State.title`; `App.meta`, `meta_property`, `link_tag`, `stylesheet`, `script`, `allow_media`, `on_browser_error`.
+- Widgets for layout (container, section, columns by width, scroll area, aspect ratio), choices (segmented control,
+  cards, drop zone), popover, hover card, context menu, accordion, data list, data editor, video, audio, colour
+  switch and dates.
+- New modules: `yarrow.charts` (series, composed, scatter, radar, radial bars, funnel, treemap), `yarrow.highlight`,
+  `yarrow.i18n`.
+- `models.from_folder`, `make_migration` and `command` (`db init | makemigrations | migrate | status`).
+- `yarrow.command` takes `new DIRECTORY`, and `serve` alone reads `YARROW_PORT`/`PORT` and `YARROW_HOST`.
+
 ## 1.7.0
 
 - Fixed: a panic in `update` (or `upload`, `then`, `renew`, `announce`, `progress`, `restore_local`) left the session

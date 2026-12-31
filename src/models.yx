@@ -3,6 +3,7 @@
 // as a bound parameter. Versioned migrations change the schema step by step and remember which ones ran.
 import store
 import std.sql
+import std.fs
 
 pub enum Kind {
   Integer,
@@ -423,4 +424,122 @@ pub fn migrate(db: view store.Db, list: view List<Migration>) -> Result<Int, Str
     }
   }
   return Ok(ran)
+}
+
+fn file_number(n: Int) -> String {
+  var out = "{n}"
+  while out.len() < 4 { out = "0{out}" }
+  return move out
+}
+
+fn file_name(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 64 { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 122) || b == 95) { return false }
+  }
+  return true
+}
+
+/// The migrations kept as files of `folder`, `0001_name.sql`, `0002_other.sql` and so on: one statement on each
+/// line (a final `;` is allowed), blank lines and lines that start with `--` are skipped. None when there is no
+/// folder. Err for a number that is missing or repeated. Files with other endings are left alone.
+pub fn from_folder(folder: view String) -> Result<List<Migration>, String> {
+  var out = List<Migration>.new()
+  if !fs.exists(folder) { return Ok(move out) }
+  let entries = match fs.read_dir(folder) {
+    Ok(value) => { move value }
+    Err(problem) => { return Err("cannot read {folder}: {problem.message}") }
+  }
+  var names = List<String>.new()
+  for i in 0..entries.len() {
+    if entries.at(i).ends_with(".sql") { names.push(entries.at(i).clone()) }
+  }
+  for version in 1..names.len() + 1 {
+    let prefix = "{file_number(version)}_"
+    var found = String.new()
+    for i in 0..names.len() {
+      if !names.at(i).starts_with(prefix) { continue }
+      if !found.is_empty() { return Err("two migrations have the number {version} in {folder}") }
+      found = names.at(i).clone()
+    }
+    if found.is_empty() { return Err("migration {version} is missing in {folder}") }
+    let text = match fs.read_to_string("{folder}/{found}") {
+      Ok(value) => { move value }
+      Err(problem) => { return Err("cannot read {folder}/{found}: {problem.message}") }
+    }
+    var one = migration(version, String.from(found.slice(prefix.len(), found.len() - 4)))
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+      var line = String.from(lines.at(i).trim())
+      if line.ends_with(";") { line = String.from(line.slice(0, line.len() - 1)) }
+      if line.is_empty() || line.starts_with("--") { continue }
+      one.steps.push(move line)
+    }
+    out.push(move one)
+  }
+  return Ok(move out)
+}
+
+/// Writes the next migration of `folder`, named `name` (lower case letters, digits and `_`), with what `pending`
+/// finds; the path of the file, or "" when the database lacks nothing. Err while there are migrations that did not
+/// run, as it would write them again.
+pub fn make_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String) -> Result<String, String> {
+  if !file_name(name) { return Err("a migration name is lower case letters, digits and _") }
+  let known = from_folder(folder)?
+  if current_version(db)? < known.len() { return Err("run `db migrate` first: there are migrations that did not run") }
+  let steps = pending(db, list)?
+  if steps.len() == 0 { return Ok(String.new()) }
+  var text = String.new()
+  for i in 0..steps.len() { text.push_str("{steps.at(i)};\n") }
+  match fs.create_dir_all(folder) {
+    Ok(_) => {}
+    Err(problem) => { return Err("cannot make {folder}: {problem.message}") }
+  }
+  let path = "{folder}/{file_number(known.len() + 1)}_{name}.sql"
+  match fs.write(path, text) {
+    Ok(_) => { return Ok(path.clone()) }
+    Err(problem) => { return Err("cannot write {path}: {problem.message}") }
+  }
+}
+
+fn run_command(db: view store.Db, list: view List<Model>, folder: view String, args: view List<String>) -> Result<Bool, String> {
+  let verb = if args.len() > 0 { args.at(0).clone() } else { String.new() }
+  if (verb.eq("init") || verb.eq("makemigrations")) && args.len() <= 2 {
+    let name = if args.len() == 2 { args.at(1).clone() } else if verb.eq("init") { String.from("initial") } else { String.from("change") }
+    let made = make_migration(db, list, folder, name)?
+    if made.is_empty() { print("nothing to write: the database has every table and column") } else { print("wrote {made}") }
+    return Ok(true)
+  }
+  if verb.eq("migrate") && args.len() == 1 {
+    let known = from_folder(folder)?
+    let ran = migrate(db, known)?
+    print("{ran} migrations ran; the database is at version {known.len()}")
+    return Ok(true)
+  }
+  if verb.eq("status") && args.len() == 1 {
+    let known = from_folder(folder)?
+    print("database at version {current_version(db)?} of {known.len()}")
+    let missing = pending(db, list)?
+    for i in 0..missing.len() { print("lacks: {missing.at(i)}") }
+    return Ok(true)
+  }
+  return Ok(false)
+}
+
+/// The database commands of a program, `args` being what follows `db` on its command line: `init [NAME]` and
+/// `makemigrations [NAME]` write the next file of `folder`, `migrate` runs the files that did not run and `status`
+/// says where the database is. Read a written migration before running it. The exit code.
+pub fn command(db: view store.Db, list: view List<Model>, folder: view String, args: view List<String>) -> Int {
+  match run_command(db, list, folder, args) {
+    Ok(known) => {
+      if known { return 0 }
+      print("usage: db init [NAME] | db makemigrations [NAME] | db migrate | db status")
+      return 2
+    }
+    Err(problem) => {
+      print(problem)
+      return 1
+    }
+  }
 }
