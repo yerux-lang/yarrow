@@ -542,13 +542,113 @@ fn glyph(name: view String) -> String {
   if name.eq("percent") { return String.from("M19 5L5 19M7 5a2 2 0 1 0 .01 0zM17 15a2 2 0 1 0 .01 0z") }
   if name.eq("hash") { return String.from("M9 3L7 21M17 3l-2 18M4 9h17M3 15h17") }
   if name.eq("star") { return String.from("M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8 6.1 21l1.2-6.5L2.5 9.9 9.1 9z") }
+  if name.eq("plus-circle") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 8v8M8 12h8") }
+  if name.eq("minus-circle") { return String.from("M12 3a9 9 0 1 0 .01 0zM8 12h8") }
+  if name.eq("alert-circle") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 7v6M12 16.5v.5") }
+  if name.eq("ban") { return String.from("M12 3a9 9 0 1 0 .01 0zM5.6 5.6l12.8 12.8") }
+  if name.eq("dots-vertical") { return String.from("M12 5v.01M12 12v.01M12 19v.01") }
+  if name.eq("grip") { return String.from("M9 5v.01M15 5v.01M9 12v.01M15 12v.01M9 19v.01M15 19v.01") }
+  if name.eq("loader") { return String.from("M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8") }
+  if name.eq("clipboard") { return String.from("M8 5H5v16h14V5h-3M9 3h6v4H9z") }
+  if name.eq("clipboard-check") { return String.from("M8 5H5v16h14V5h-3M9 3h6v4H9zM8.5 14l2.5 2.5 4.5-5") }
+  if name.eq("file-text") { return String.from("M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6") }
+  if name.eq("file-plus") { return String.from("M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6") }
+  if name.eq("file-check") { return String.from("M6 3h8l4 4v14H6zM14 3v4h4M9 14l2 2 4-4") }
+  if name.eq("folder-plus") { return String.from("M3 6h6l2 2h10v11H3zM12 11v5M9.5 13.5h5") }
+  if name.eq("folder-open") { return String.from("M3 19V5h6l2 2h8v4M3 19l3-8h16l-3 8z") }
+  if name.eq("user-plus") { return String.from("M9 4a4 4 0 1 0 .01 0zM2 21c0-4 3-6 7-6s7 2 7 6M19 8v6M16 11h6") }
+  if name.eq("user-minus") { return String.from("M9 4a4 4 0 1 0 .01 0zM2 21c0-4 3-6 7-6s7 2 7 6M16 11h6") }
+  if name.eq("user-check") { return String.from("M9 4a4 4 0 1 0 .01 0zM2 21c0-4 3-6 7-6s7 2 7 6M16 11l2 2 4-4") }
+  if name.eq("id-card") { return String.from("M3 5h18v14H3zM8.5 9a2 2 0 1 0 .01 0zM5.5 16c0-2 1.5-3 3-3s3 1 3 3M14 10h4M14 14h4") }
+  if name.eq("share") { return String.from("M18 3a2.5 2.5 0 1 0 .01 0zM6 9.5a2.5 2.5 0 1 0 .01 0zM18 16a2.5 2.5 0 1 0 .01 0zM8.2 10.8l7.6-4M8.2 13.2l7.6 4") }
+  if name.eq("reply") { return String.from("M9 5l-6 6 6 6M3 11h10c5 0 8 3 8 8") }
+  if name.eq("forward") { return String.from("M15 5l6 6-6 6M21 11H11c-5 0-8 3-8 8") }
+  if name.eq("swap") { return String.from("M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4") }
+  if name.eq("arrow-up-right") { return String.from("M6 18L18 6M9 6h9v9") }
+  if name.eq("arrow-down-left") { return String.from("M18 6L6 18M6 9v9h9") }
+  if name.eq("chevrons-left") { return String.from("M12 6l-6 6 6 6M19 6l-6 6 6 6") }
+  if name.eq("chevrons-right") { return String.from("M5 6l6 6-6 6M12 6l6 6-6 6") }
+  if name.eq("history") { return String.from("M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5M12 8v4l3 2") }
+  if name.eq("scissors") { return String.from("M6 4a3 3 0 1 0 .01 0zM6 14a3 3 0 1 0 .01 0zM8.3 8.9L20 18M8.3 15.1L20 6") }
+  if name.eq("eraser") { return String.from("M4 15L14 5l6 6-9 9H8zM9 10l6 6M11 20h10") }
+  if name.eq("crop") { return String.from("M7 2v15h15M2 7h15v15") }
+  if name.eq("thumbs-up") { return String.from("M3 11h4v10H3zM7 11l4-8c2 0 3 1 3 3l-1 4h6c1.3 0 2.2 1.2 2 2.4l-1.4 7c-.2 1-1 1.6-2 1.6H7") }
+  if name.eq("thumbs-down") { return String.from("M3 3h4v10H3zM7 13l4 8c2 0 3-1 3-3l-1-4h6c1.3 0 2.2-1.2 2-2.4l-1.4-7c-.2-1-1-1.6-2-1.6H7") }
+  if name.eq("smile") { return String.from("M12 3a9 9 0 1 0 .01 0zM8 14c1 2 2.5 3 4 3s3-1 4-3M9 9v1M15 9v1") }
+  if name.eq("frown") { return String.from("M12 3a9 9 0 1 0 .01 0zM8 17c1-2 2.5-3 4-3s3 1 4 3M9 9v1M15 9v1") }
+  if name.eq("at-sign") { return String.from("M12 8a4 4 0 1 0 .01 0zM16 8v5.5a2.5 2.5 0 0 0 5 0V12a9 9 0 1 0-4 7.5") }
+  if name.eq("megaphone") { return String.from("M3 9h4l11-5v16L7 15H3zM7 15l2 6h3l-2-5.5M21 10v4") }
+  if name.eq("rss") { return String.from("M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14M6 17.5v.5") }
+  if name.eq("bag") { return String.from("M5 8h14l1 13H4zM9 10V6a3 3 0 0 1 6 0v4") }
+  if name.eq("store") { return String.from("M4 4h16l1 5c0 2-1.5 3-3 3s-3-1-3-3c0 2-1.5 3-3 3s-3-1-3-3c0 2-1.5 3-3 3S3 11 3 9zM5 12v9h14v-9M10 21v-5h4v5") }
+  if name.eq("wallet") { return String.from("M4 7h16v13H4zM4 7V5l12-2v4M15 12h5v4h-5a2 2 0 0 1 0-4z") }
+  if name.eq("banknote") { return String.from("M2 6h20v12H2zM12 9a3 3 0 1 0 .01 0zM5.5 12h.01M18.5 12h.01") }
+  if name.eq("receipt") { return String.from("M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21zM9 8h6M9 12h6M9 16h3") }
+  if name.eq("package") { return String.from("M12 3l9 4.500v9L12 21l-9-4.500v-9zM3 7.5l9 4.5 9-4.5M12 12v9M7.5 5.2l9 4.5") }
+  if name.eq("monitor") { return String.from("M3 4h18v12H3zM8 20h8M12 16v4") }
+  if name.eq("laptop") { return String.from("M5 5h14v11H5zM2 19h20") }
+  if name.eq("smartphone") { return String.from("M7 2h10v20H7zM11 18h2") }
+  if name.eq("tablet") { return String.from("M5 3h14v18H5zM11 18h2") }
+  if name.eq("keyboard") { return String.from("M2 6h20v12H2zM6 10v.01M10 10v.01M14 10v.01M18 10v.01M8 14h8") }
+  if name.eq("mouse") { return String.from("M12 3a6 6 0 0 1 6 6v6a6 6 0 0 1-12 0V9a6 6 0 0 1 6-6zM12 7v4") }
+  if name.eq("server") { return String.from("M4 4h16v7H4zM4 13h16v7H4zM8 7.5v.01M8 16.5v.01") }
+  if name.eq("cpu") { return String.from("M6 6h12v12H6zM10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4") }
+  if name.eq("hard-drive") { return String.from("M6 4h12l3 9v7H3v-7zM3 13h18M7 16.5v.01M11 16.5v.01") }
+  if name.eq("columns") { return String.from("M4 4h16v16H4zM12 4v16") }
+  if name.eq("rows") { return String.from("M4 4h16v16H4zM4 12h16") }
+  if name.eq("sidebar") { return String.from("M4 4h16v16H4zM9 4v16") }
+  if name.eq("layout") { return String.from("M4 4h16v16H4zM4 9h16M10 9v11") }
+  if name.eq("table") { return String.from("M3 5h18v14H3zM3 10h18M3 14.5h18M9 5v14M15 5v14") }
+  if name.eq("layers") { return String.from("M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5") }
+  if name.eq("cube") { return String.from("M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9") }
+  if name.eq("trending-up") { return String.from("M3 17l6-6 4 4 8-8M15 7h6v6") }
+  if name.eq("trending-down") { return String.from("M3 7l6 6 4-4 8 8M15 17h6v-6") }
+  if name.eq("activity") { return String.from("M2 12h4l3-8 6 16 3-8h4") }
+  if name.eq("pie-chart") { return String.from("M11 4a8.5 8.5 0 1 0 9 9h-9zM14 3v7h7a7 7 0 0 0-7-7z") }
+  if name.eq("target") { return String.from("M12 3a9 9 0 1 0 .01 0zM12 7a5 5 0 1 0 .01 0zM12 12v.01") }
+  if name.eq("compass") { return String.from("M12 3a9 9 0 1 0 .01 0zM16 8l-2.5 5.5L8 16l2.5-5.500z") }
+  if name.eq("navigation") { return String.from("M20 4l-7 17-2-8-8-2z") }
+  if name.eq("award") { return String.from("M12 3a6 6 0 1 0 .01 0zM8.5 14L7 22l5-3 5 3-1.5-8") }
+  if name.eq("trophy") { return String.from("M7 4h10v5a5 5 0 0 1-10 0zM7 6H4c0 3 1 5 3.5 5M17 6h3c0 3-1 5-3.5 5M12 14v4M8 21h8M9 21c0-2 1-3 3-3s3 1 3 3") }
+  if name.eq("lightbulb") { return String.from("M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8zM9.5 21h5") }
+  if name.eq("flame") { return String.from("M12 3c1 4 6 6 6 11a6 6 0 0 1-12 0c0-2 1-4 2.5-5 0 2 1 3 2 3 1-3 0-6 1.5-9z") }
+  if name.eq("droplet") { return String.from("M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z") }
+  if name.eq("leaf") { return String.from("M5 19C3 10 9 4 20 4c0 11-6 17-15 15zM4 21c3-6 6-9 11-12") }
+  if name.eq("umbrella") { return String.from("M3 12a9 9 0 0 1 18 0zM12 12v7a2 2 0 0 1-4 0M12 1.500v1.5") }
+  if name.eq("coffee") { return String.from("M4 9h13v6a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1.500a2.5 2.5 0 0 1 0 5H17M8 3v3M12 3v3") }
+  if name.eq("utensils") { return String.from("M7 3v18M4 3v5a3 3 0 0 0 6 0V3M18 21V3c-3 2-4 5-4 10h4") }
+  if name.eq("bed") { return String.from("M3 5v15M3 11h18v9M3 17h18M7 8h3a1 1 0 0 1 1 1v2H6V9a1 1 0 0 1 1-1z") }
+  if name.eq("car") { return String.from("M5 16H3v-4l2-1 2-5h10l2 5 2 1v4h-2M9 16h6M5 11h14M7 14a2 2 0 1 0 .01 0zM17 14a2 2 0 1 0 .01 0z") }
+  if name.eq("bike") { return String.from("M5.5 13a3.5 3.5 0 1 0 .01 0zM18.5 13a3.5 3.5 0 1 0 .01 0zM5.5 16.500L9 9h7l2.5 7.500M9 9l4 7.500h-7.500M14 5h2l1 4M8 6h3") }
+  if name.eq("plane") { return String.from("M12 2c1 0 1.5 1 1.5 2.500V9l8 5v2l-8-2.500V18l2.5 2v1.500L12 20.500l-4 1V20l2.5-2v-4.500L2.5 16v-2l8-5V4.500C10.5 3 11 2 12 2z") }
+  if name.eq("video") { return String.from("M3 6h12v12H3zM15 10l6-3v10l-6-3") }
+  if name.eq("music") { return String.from("M9 18V5l11-2v13M9 9l11-2M6 15.500a3 2.5 0 1 0 .01 0zM17 13.500a3 2.5 0 1 0 .01 0z") }
+  if name.eq("headphones") { return String.from("M4 15v-3a8 8 0 0 1 16 0v3M4 14h3v7H5a1 1 0 0 1-1-1zM20 14h-3v7h2a1 1 0 0 0 1-1z") }
+  if name.eq("volume") { return String.from("M3 9h4l5-4v14l-5-4H3zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12") }
+  if name.eq("volume-off") { return String.from("M3 9h4l5-4v14l-5-4H3zM16 9l6 6M22 9l-6 6") }
+  if name.eq("skip-forward") { return String.from("M5 5l10 7-10 7zM19 5v14") }
+  if name.eq("skip-back") { return String.from("M19 5L9 12l10 7zM5 5v14") }
+  if name.eq("alarm") { return String.from("M12 6a7.5 7.5 0 1 0 .01 0zM12 9.500v4l2.5 2M2 7l4-4M22 7l-4-4M7 19l-2 2M17 19l2 2") }
+  if name.eq("timer") { return String.from("M12 6a7.5 7.5 0 1 0 .01 0zM9 2h6M12 2v4M12 13.500l3-3M18 6l2 2") }
+  if name.eq("hourglass") { return String.from("M6 3h12M6 21h12M7 3v3c0 3 5 4 5 6s-5 3-5 6v3M17 3v3c0 3-5 4-5 6s5 3 5 6v3") }
+  if name.eq("calendar-check") { return String.from("M4 6h16v14H4zM4 10h16M8 3v5M16 3v5M9 15l2 2 4-4") }
+  if name.eq("qr-code") { return String.from("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h3v3h-3zM20 14v.01M17 20h3v-3M14 20v.01") }
+  if name.eq("barcode") { return String.from("M4 5v14M7 5v14M11 5v14M13 5v14M17 5v14M20 5v14") }
+  if name.eq("fingerprint") { return String.from("M5 8a8 8 0 0 1 14 0M4 13v-1a8 8 0 0 1 .2-1.800M20 11v3c0 2-.3 3-.8 4M8 20c-1-2-1.5-4-1.5-8a5.5 5.5 0 0 1 11 0c0 3-.3 6-1.5 9M12 12c0 4 .5 7 1.5 9.500M10 16c.2 2 .6 3.5 1.2 5") }
+  if name.eq("language") { return String.from("M3 5h10M8 3v2M11 5c-1 5-4 8-8 10M5 8c1 3 4 6 7 7M12 21l4.5-11 4.5 11M14 17h5") }
+  if name.eq("palette") { return String.from("M12 3a9 9 0 0 0 0 18c2 0 2-1.5 1.5-2.5-.6-1.3 0-2.5 1.5-2.500h2c2.5 0 4-1.5 4-4 0-5-4-9-9-9zM7.5 12v.01M9 7.500v.01M14 7v.01M17.5 10.500v.01") }
+  if name.eq("brush") { return String.from("M20 3L9 13l2.5 2.500L21 4zM9 14c-2.5 0-4 1.5-4 4 0 1-1 2-2 2 3 2 9 1 9-3z") }
+  if name.eq("puzzle") { return String.from("M4 7h5c-1-2 0-4 2-4s3 2 2 4h5v5c2-1 4 0 4 2s-2 3-4 2v5H4v-5c2 1 4 0 4-2s-2-3-4-2z") }
+  if name.eq("branch") { return String.from("M6 3a2.5 2.5 0 1 0 .01 0zM6 16a2.5 2.5 0 1 0 .01 0zM18 5a2.5 2.5 0 1 0 .01 0zM6 8v8M18 10c0 5-7 3-11.5 7") }
+  if name.eq("medical") { return String.from("M9 3h6v6h6v6h-6v6H9v-6H3V9h6z") }
+  if name.eq("sync-off") { return String.from("M3 3l18 18M20 11a8 8 0 0 0-12-6M4 13a8 8 0 0 0 13 5") }
   return String.new()
 }
 
 /// The names `icon` knows.
 pub fn icon_names() -> List<String> {
   var out = List<String>.new()
-  let every = String.from("check cross plus minus search menu user trash edit home arrow-right arrow-left info warning star chevron-up chevron-down chevron-left chevron-right arrow-up arrow-down refresh undo redo external download upload copy save print file folder image mail phone bell chat send calendar clock pin globe link lock unlock key eye eye-off users settings filter sort list grid chart database code terminal heart bookmark tag flag cart card gift help check-circle cross-circle sun moon play pause stop camera mic power logout login dots bolt shield truck inbox archive maximize minimize zoom-in zoom-out sliders paperclip map cloud wifi battery building briefcase book graduation wrench bug percent hash").split(" ")
+  let every = String.from("check cross plus minus search menu user trash edit home arrow-right arrow-left info warning star chevron-up chevron-down chevron-left chevron-right arrow-up arrow-down refresh undo redo external download upload copy save print file folder image mail phone bell chat send calendar clock pin globe link lock unlock key eye eye-off users settings filter sort list grid chart database code terminal heart bookmark tag flag cart card gift help check-circle cross-circle sun moon play pause stop camera mic power logout login dots bolt shield truck inbox archive maximize minimize zoom-in zoom-out sliders paperclip map cloud wifi battery building briefcase book graduation wrench bug percent hash plus-circle minus-circle alert-circle ban dots-vertical grip loader clipboard clipboard-check file-text file-plus file-check folder-plus folder-open user-plus user-minus user-check id-card share reply forward swap arrow-up-right arrow-down-left chevrons-left chevrons-right history scissors eraser crop thumbs-up thumbs-down smile frown at-sign megaphone rss bag store wallet banknote receipt package monitor laptop smartphone tablet keyboard mouse server cpu hard-drive columns rows sidebar layout table layers cube trending-up trending-down activity pie-chart target compass navigation award trophy lightbulb flame droplet leaf umbrella coffee utensils bed car bike plane video music headphones volume volume-off skip-forward skip-back alarm timer hourglass calendar-check qr-code barcode fingerprint language palette brush puzzle branch medical sync-off").split(" ")
   for i in 0..every.len() { out.push(String.from(every.at(i))) }
   return move out
 }

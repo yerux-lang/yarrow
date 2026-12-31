@@ -154,3 +154,23 @@ const event = (target, more = {}) => Object.assign({ target, button: 0, preventD
   assert.deepStrictEqual(local.values, { 'rx:theme': 'light' });
   console.log('page: every key and the storage of the tab');
 }
+
+// the tab under `App.state_per_tab`
+{
+  const { takeTab, keepTab, streamAddress } = require('../src/client.js');
+  const assert = require('assert');
+  const values = {};
+  const storage = { getItem: k => (k in values ? values[k] : null), setItem: (k, v) => { values[k] = v; }, removeItem: k => { delete values[k]; } };
+  keepTab(storage, 'abc');
+  assert.strictEqual(takeTab(storage), 'abc');
+  // a page that holds it leaves nothing for a duplicate of its tab
+  assert.strictEqual(takeTab(storage), '');
+  keepTab(storage, '');
+  assert.deepStrictEqual(values, {});
+  const refused = { getItem() { throw new Error('no'); }, setItem() { throw new Error('no'); }, removeItem() { throw new Error('no'); } };
+  assert.strictEqual(takeTab(refused), '');
+  keepTab(refused, 'abc');
+  assert.strictEqual(streamAddress('/a', ''), '/a');
+  assert.strictEqual(streamAddress('/a', 'ff01'), '/a?_rx_tab=ff01');
+  console.log('page: the identifier of the tab');
+}

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `App.state_per_tab`: a state for each browser tab, with `limit_tabs`, `limit_tab_memory` and `State.footprint`
+  (`server.state_per_tab`, `limits.tabs`, `limits.tab_memory` for `App.configure`). The default stays one state
+  for each visitor.
+- `testing.another_tab` and the field `tab` of `testing.Browser`.
+- A hundred more icons of our own (`widgets.icon_names`).
+
 ## 1.10.0
 
 - `widgets.sheet`: typed cells, picked rows and only the rows in sight drawn. `ui.element` takes `select` and

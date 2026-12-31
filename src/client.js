@@ -304,8 +304,32 @@
     return top < first || last > first + count ? top : null;
   }
 
+  // The tab's identifier (`data-rx-tab`) is in `sessionStorage` only while no page holds it: it is taken out on
+  // load and put back when the page goes. A reload finds it; a tab duplicated from a live one does not, and
+  // gets a state of its own instead of writing over the other's.
+  function takeTab(storage) {
+    try {
+      const id = storage.getItem('rx:__tab') || '';
+      storage.removeItem('rx:__tab');
+      return id;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function keepTab(storage, id) {
+    try {
+      if (id) storage.setItem('rx:__tab', id);
+    } catch (_) {}
+  }
+
+  // The address of the stream of a live page, which says in its query which tab it is.
+  function streamAddress(base, id) {
+    return id ? base + '?_rx_tab=' + encodeURIComponent(id) : base;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { wantedRow, anyKeyTarget, keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
+    module.exports = { takeTab, keepTab, streamAddress, wantedRow, anyKeyTarget, keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
@@ -313,6 +337,27 @@
   const status = document.getElementById('rx-status');
   const offline = notice(document.getElementById('rx-offline'), (run, wait) => setTimeout(run, wait), clearTimeout);
   let pending = Promise.resolve();
+
+  // under `App.state_per_tab`, the tab this page is
+  let tab = '';
+  const booting = root.hasAttribute('data-rx-boot');
+  if (root.hasAttribute('data-rx-tab')) {
+    let stored = '';
+    try { stored = takeTab(window.sessionStorage); } catch (_) {}
+    tab = booting ? stored : root.getAttribute('data-rx-tab');
+  }
+  // the tab to name in a request
+  function named() {
+    if (tab) return tab;
+    try { return window.sessionStorage.getItem('rx:__tab') || 'new'; } catch (_) { return 'new'; }
+  }
+  const put = () => { try { keepTab(window.sessionStorage, tab); } catch (_) {} };
+  const hold = () => { try { if (tab) takeTab(window.sessionStorage); } catch (_) {} };
+  window.addEventListener('pagehide', put);
+  // a page the browser puts to sleep may be thrown away without another word
+  document.addEventListener('freeze', put);
+  window.addEventListener('pageshow', hold);
+  document.addEventListener('resume', hold);
 
   function swap(html, mode) {
     const template = document.createElement('template');
@@ -380,7 +425,7 @@
   }
 
   function events() {
-    const stream = new EventSource(location.pathname);
+    const stream = new EventSource(streamAddress(location.pathname, tab));
     stream.addEventListener('open', () => offline.back());
     // the browser waits some seconds before it opens another one
     stream.addEventListener('error', () => offline.lost(8000));
@@ -395,7 +440,7 @@
   // The same over a WebSocket. It comes back when it is closed, later each time nothing arrives, and gives way
   // to server-sent events when it never opens.
   function channel() {
-    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname;
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + streamAddress(location.pathname, tab);
     let socket = null;
     let retry = null;
     let done = false;
@@ -448,12 +493,13 @@
   }
 
   // Shows another page of the application in place of this one.
-  function visit(href, push) {
+  function visit(href, push, first) {
     forget();
     leaving();
     pending = pending.then(async () => {
       try {
-        const response = await fetch(href, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+        const headers = { Accept: 'text/html', 'X-Yarrow-Tab': named() };
+        const response = await fetch(href, { credentials: 'same-origin', headers });
         if (!response.ok) throw new Error('not shown');
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
         const next = page.getElementById('rx-root');
@@ -466,6 +512,11 @@
         document.title = page.title;
         status.textContent = '';
         root.dataset.rxToken = next.dataset.rxToken;
+        root.removeAttribute('data-rx-boot');
+        if (next.getAttribute('data-rx-tab')) {
+          tab = next.getAttribute('data-rx-tab');
+          root.setAttribute('data-rx-tab', tab);
+        }
         root.toggleAttribute('data-rx-live', next.hasAttribute('data-rx-live'));
         root.toggleAttribute('data-rx-socket', next.hasAttribute('data-rx-socket'));
         root.replaceChildren(...next.childNodes);
@@ -477,7 +528,11 @@
         settled();
         if (push) window.scrollTo(0, 0);
       } catch (_) {
-        location.assign(href);
+        // loading it again would only bring back the empty page
+        if (first) {
+          departing = false;
+          status.textContent = 'Could not load the page. Reload to try again.';
+        } else location.assign(href);
       }
     });
   }
@@ -559,7 +614,6 @@
     fields.set('__rx_kind', kind);
     fields.set('__rx_action', action);
     fields.set('__rx_value', value);
-    fields.set('__rx_token', root.dataset.rxToken);
     const path = from || location.pathname + location.search;
     const locked = waits ? (waits.nodeName === 'FORM' ? Array.from(waits.querySelectorAll('button')) : [waits]).filter(b => !b.disabled) : [];
     for (const button of locked) {
@@ -579,9 +633,12 @@
       if (!from && path !== location.pathname + location.search) { release(); return; }
       root.setAttribute('aria-busy', 'true');
       status.textContent = '';
+      // read now: an answer before this one may have given another
+      fields.set('__rx_token', root.dataset.rxToken);
+      const headers = tab ? { 'X-Yarrow-Tab': tab } : {};
       try {
-        const response = chosen && window.XMLHttpRequest ? await uploaded(path, fields) :
-          await fetch(path, { method: 'POST', body: fields, credentials: 'same-origin' });
+        const response = chosen && window.XMLHttpRequest ? await uploaded(path, fields, headers) :
+          await fetch(path, { method: 'POST', body: fields, headers, credentials: 'same-origin' });
         offline.back();
         const token = response.headers.get('X-Yarrow-Token');
         if (token) root.dataset.rxToken = token;
@@ -619,7 +676,7 @@
   }
 
   // A form with files goes with XMLHttpRequest, which says how much was sent; a bar with a button to give up.
-  function uploaded(path, body) {
+  function uploaded(path, body, headers) {
     return new Promise((done, fail) => {
       const request = new XMLHttpRequest();
       const box = document.createElement('div');
@@ -651,6 +708,7 @@
       request.addEventListener('error', () => { end(); fail(new Error('not sent')); });
       request.addEventListener('abort', () => { end(); fail({ cancelled: true }); });
       request.open('POST', path);
+      for (const name of Object.keys(headers || {})) request.setRequestHeader(name, headers[name]);
       request.send(body);
     });
   }
@@ -826,6 +884,9 @@
     window.addEventListener('unhandledrejection', event => tell(location.pathname + ' ' + (event.reason && event.reason.stack || event.reason)));
   }
 
-  recall();
-  settled();
+  if (booting) visit(shown, false, true);
+  else {
+    recall();
+    settled();
+  }
 })();

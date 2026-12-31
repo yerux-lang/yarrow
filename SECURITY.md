@@ -23,6 +23,10 @@ application owns its business authorization and any access to shared storage.
   to refresh page data.
 - Event POSTs require the session token. Event labels and form values are untrusted; validate them
   in the state handler. Do not share secrets in live-page announcements.
+- Under `App.state_per_tab` a state is found by the signed session and a random tab identifier together, both
+  made by the server; an identifier the browser invents is not taken. The identifier is not a credential: it shows
+  up in the address of live streams (and so perhaps in proxy logs) and is useless without the cookie. Bound the
+  memory with `limit_tabs`, `limit_tab_memory` and `limit_sessions`.
 - WebSocket upgrades validate browser Origin and page authorization. Apply authentication to
   protected routes even if a peer omits Origin. Limits on HTTP body and WebSocket message size
   come from the server configuration. Bound concurrent streams and sessions at the edge.

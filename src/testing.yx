@@ -5,9 +5,24 @@ import std.http
 import std.net
 import std.websocket
 
-pub struct Browser { cookie: String, token: String, jar: List<(String, String)> }
+/// `tab` is the tab this browser is at under `App.state_per_tab`; "" otherwise.
+pub struct Browser { cookie: String, token: String, jar: List<(String, String)>, tab: String }
 
-pub fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new(), jar: List<(String, String)>.new() } }
+pub fn browser() -> Browser { return Browser { cookie: String.new(), token: String.new(), jar: List<(String, String)>.new(), tab: String.new() } }
+
+/// Another tab of the same browser: its cookies, and no tab or token until it opens a page.
+pub fn another_tab(visitor: view Browser) -> Browser {
+  var other = browser()
+  other.cookie = visitor.cookie.clone()
+  for i in 0..visitor.jar.len() { other.jar.push((visitor.jar.at(i).0.clone(), visitor.jar.at(i).1.clone())) }
+  return move other
+}
+
+// the header line that names the tab, when there is one
+fn tab_line(visitor: view Browser) -> String {
+  if visitor.tab.is_empty() { return String.new() }
+  return "X-Yarrow-Tab: {visitor.tab}\r\n"
+}
 
 pub fn header(answer: view server.Response, name: view String) -> String {
   for i in 0..answer.headers.len() {
@@ -65,20 +80,29 @@ fn request<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>
   return client.request(raw).unwrap()
 }
 
-/// GET `path`, remembering the cookie and the token of the page.
+/// GET `path`, remembering the cookie and the token of the page. Under `App.state_per_tab` it does what the page's
+/// script does: keeps the tab and, when the answer is the empty page, asks again for this tab.
 pub fn open<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: mut Browser, path: view String) -> server.Response {
-  let answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\n\r\n")
+  var answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\n{tab_line(visitor)}\r\n")
+  if answer.status == 200 && answer.body.contains(" data-rx-tab=\"\" data-rx-boot") {
+    take_cookies(visitor, answer)
+    let tab = if visitor.tab.is_empty() { String.from("new") } else { visitor.tab.clone() }
+    answer = request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nX-Yarrow-Tab: {tab}\r\n\r\n")
+  }
   if answer.status != 200 { return move answer }
   take_cookies(visitor, answer)
   let prefix = String.from("data-rx-token=\"")
   let at = answer.body.find(prefix)
   if at >= 0 { visitor.token = answer.body.slice(at + prefix.len(), at + prefix.len() + 64) }
+  let mark = String.from(" data-rx-tab=\"")
+  let from = answer.body.find(mark)
+  if from >= 0 { visitor.tab = String.from(answer.body.slice(from + mark.len(), from + mark.len() + 48)) }
   return move answer
 }
 
 /// POST a urlencoded body as it is.
 pub fn post<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String, body: view String) -> server.Response {
-  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\n{tab_line(visitor)}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n{body}")
 }
 
 /// An event as the page sends it: `kind` is "click", "change" or "submit"; `fields` is `a=1&b=2`.
@@ -88,7 +112,8 @@ pub fn send<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S
 
 /// The event stream of a live page; give the app `live_for(0)` so that it ends.
 pub fn listen<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App<S>>, visitor: view Browser, path: view String) -> server.Response {
-  return request(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nAccept: text/event-stream\r\n\r\n")
+  let named = if visitor.tab.is_empty() { path.clone() } else { "{path}?_rx_tab={visitor.tab}" }
+  return request(client, "GET {named} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nAccept: text/event-stream\r\n\r\n")
 }
 
 /// Submit the form `action` with one file, as the page does.
@@ -102,7 +127,7 @@ pub fn upload<S: Clone + yarrow.State>(client: view server.TestClient<yarrow.App
     body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{head.at(i).0}\"\r\n\r\n{head.at(i).1}\r\n")
   }
   body.push_str("--rx\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: text/plain\r\n\r\n{content}\r\n--rx--\r\n")
-  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\nContent-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
+  return request(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nCookie: {cookies(visitor)}\r\n{tab_line(visitor)}Content-Type: multipart/form-data; boundary=rx\r\nContent-Length: {body.len()}\r\n\r\n{body}")
 }
 
 /// Takes what the answer to an event changed for the visitor (the new session after `State.renew`) and, when it

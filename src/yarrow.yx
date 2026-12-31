@@ -228,6 +228,10 @@ pub trait State {
   /// of a session.
   fn session_vars(view self) -> List<(String, String)> { return List<(String, String)>.new() }
 
+  /// About how many bytes this state holds, for `App.limit_tab_memory` under `App.state_per_tab`. With 0 only
+  /// the number of tabs is bounded.
+  fn footprint(view self) -> Int { return 0 }
+
   /// Called once for a new session with what the page found in `localStorage` under the names of `local_vars`.
   /// Ok(true) keeps the changed state.
   fn restore_local(mut self, page: view String, stored: view Params) -> Result<Bool, String> { return Ok(false) }
@@ -439,8 +443,8 @@ enum Start<S> {
   Copied(S),
 }
 
-// `version` counts the committed events, `reported` those of jobs; `stored` is true once `localStorage` was taken in
-struct Session<S> { state: S, touched: Int, version: Int, reported: Int, stored: Bool }
+// `bytes` is what `State.footprint` last said of the state; `version` counts the committed events, `reported` those of jobs; `stored` is true once `localStorage` was taken in
+struct Session<S> { state: S, touched: Int, version: Int, reported: Int, stored: Bool, bytes: Int }
 
 // what was announced on a live page
 struct Feed { version: Int, lines: List<String> }
@@ -509,6 +513,10 @@ pub struct App<S> {
   csrf_key: String,
   idle_ms: Int,
   maximum: Int,
+  /// whether each tab has its own state, and how many and how much one visitor may keep
+  per_tab: Bool,
+  max_tabs: Int,
+  tab_bytes: Int,
   feeds: Shared<Locked<Map<String,
   Feed>>>,
   /// open event streams, each of which holds a worker
@@ -598,7 +606,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     secure_cookies: false,
     cookie_key: hash.hmac_sha256(secret, "yerux-yarrow-cookie"),
     csrf_key: hash.hmac_sha256(secret, "yerux-yarrow-csrf"),
-    idle_ms: 1800000, maximum: 1024, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Shared.new(Atomic<Int>.new(0)),
+    idle_ms: 1800000, maximum: 1024, per_tab: false, max_tabs: 16, tab_bytes: 1048576, feeds: Shared.new(Locked.new(Map<String, Feed>.new())), streaming: Shared.new(Atomic<Int>.new(0)),
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
@@ -622,6 +630,19 @@ impl < S > App<S> {
   /// Pushes live pages over a WebSocket. The page script falls back to server-sent events, which stay served,
   /// when the socket cannot be opened (a proxy that does not pass upgrades, say). Events are still POSTed.
   fn use_websocket(mut self) { self.sockets = true }
+
+  /// Gives each browser tab its own state, as `sessionStorage` does, in place of one for all the tabs of a
+  /// visitor. A tab is known only together with the visitor's session cookie. A new tab starts from `init`, or
+  /// from what `resume_session` brings back, which is how tabs share a sign-in; `State.renew` ends the other
+  /// tabs. Pages then need the script.
+  fn state_per_tab(mut self) { self.per_tab = true }
+
+  /// The most tabs of one visitor kept under `state_per_tab` (16 unless said): the one idle longest makes room.
+  fn limit_tabs(mut self, count: Int) { self.max_tabs = if count < 1 { 1 } else { count } }
+
+  /// The most bytes, as `State.footprint` counts them, the tabs of one visitor hold together (1048576 unless
+  /// said; 0 for no limit). Older tabs make room, and an event that makes one state larger than this is refused.
+  fn limit_tab_memory(mut self, bytes: Int) { self.tab_bytes = if bytes < 0 { 0 } else { bytes } }
 
   /// How long an event stream stays open before the browser opens another; 0 sends the page once and closes.
   fn live_for(mut self, milliseconds: Int) { self.stream_ms = milliseconds }
@@ -873,6 +894,9 @@ impl < S > App<S> {
     if toml.get_bool_opt(text, "server.websocket").unwrap_or(false) { self.use_websocket() }
     if toml.get_bool_opt(text, "page.images").unwrap_or(false) { self.allow_images() }
     if toml.get_bool_opt(text, "page.media").unwrap_or(false) { self.allow_media() }
+    if toml.get_bool_opt(text, "server.state_per_tab").unwrap_or(false) { self.state_per_tab() }
+    match toml.get_int_opt(text, "limits.tabs") { Some(n) => { self.limit_tabs(n) } None => {} }
+    match toml.get_int_opt(text, "limits.tab_memory") { Some(n) => { self.limit_tab_memory(n) } None => {} }
     match toml.get_int_opt(text, "limits.sessions") { Some(n) => { self.limit_sessions(n) } None => {} }
     match toml.get_int_opt(text, "limits.streams") { Some(n) => { self.limit_streams(n) } None => {} }
     match toml.get_int_opt(text, "limits.upload") { Some(n) => { self.max_upload(n) } None => {} }
@@ -991,6 +1015,100 @@ fn cookie<S>(app: view App<S>, req: view server.Request) -> Option<String> {
 
 struct Held<S> { state: S, version: Int }
 
+// Where states are kept is the session identifier, and under `state_per_tab` "session.tab". Only the server makes
+// either part, so a tab is never looked up without the session of whoever asks.
+fn session_of(key: view String) -> String {
+  let dot = key.find(".")
+  if dot < 0 { return key.clone() }
+  return String.from(key.slice(0, dot))
+}
+
+fn tab_of(key: view String) -> String {
+  let dot = key.find(".")
+  if dot < 0 { return String.new() }
+  return String.from(key.slice(dot + 1, key.len()))
+}
+
+fn tab_shaped(value: view String) -> Bool {
+  if value.len() != 48 { return false }
+  for i in 0..value.len() {
+    let b = value.byte(i)
+    if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+  }
+  return true
+}
+
+// the key of the tab `told` names among those of the session `sid`
+fn tab_key(sid: view String, told: view Option<String>) -> Option<String> {
+  match told {
+    Some(tab) => {
+      if !tab_shaped(tab) { return None }
+      return Some("{sid}.{tab}")
+    }
+    None => { return None }
+  }
+}
+
+// the key an event is for: the header of the page's script names the tab
+fn event_key<S>(app: view App<S>, sid: view String, req: view server.Request) -> Option<String> {
+  if !app.per_tab { return Some(sid.clone()) }
+  return tab_key(sid, server.header(req, "x-yarrow-tab"))
+}
+
+// the key of a stream or a socket, which cannot send headers of its own: the query names the tab
+fn stream_key<S>(app: view App<S>, sid: view String, req: view server.Request) -> Option<String> {
+  if !app.per_tab { return Some(sid.clone()) }
+  match query_of(req) {
+    Some(asked) => { return tab_key(sid, Some(asked.get("_rx_tab"))) }
+    None => { return None }
+  }
+}
+
+// ends every tab of the session `sid`
+fn forget_tabs<S>(states: mut Map<String, Session<S>>, sid: view String) {
+  let prefix = "{sid}."
+  var gone = List<String>.new()
+  for i in 0..states.len() {
+    if states.keys.at(i).starts_with(prefix) { gone.push(states.keys.at(i).clone()) }
+  }
+  for i in 0..gone.len() { let _ = states.remove(gone.at(i)) }
+}
+
+// what a state weighs under `limit_tab_memory`; asked outside every lock, as all code of the application is
+fn weigh<S: State>(app: view App<S>, state: view S) -> Int {
+  if !app.per_tab || app.tab_bytes == 0 { return 0 }
+  return state.footprint()
+}
+
+// keeps the tabs of the visitor of `keep` within the limits; the one idle longest goes first, never `keep`
+fn trim_tabs<S>(app: view App<S>, states: mut Map<String, Session<S>>, keep: view String) {
+  if !app.per_tab { return }
+  let prefix = "{session_of(keep)}."
+  while true {
+    var count = 0
+    var bytes = 0
+    var chosen = -1
+    var used = true
+    var oldest = 0
+    for i in 0..states.len() {
+      if !states.keys.at(i).starts_with(prefix) { continue }
+      count = count + 1
+      bytes = bytes + states.vals.at(i).bytes
+      if states.keys.at(i).eq(keep) { continue }
+      let touched = states.vals.at(i).touched
+      let has_events = states.vals.at(i).version > 0
+      if chosen < 0 || (used && !has_events) || (used == has_events && touched < oldest) {
+        chosen = i
+        used = has_events
+        oldest = touched
+      }
+    }
+    if chosen < 0 || (count <= app.max_tabs && (app.tab_bytes == 0 || bytes <= app.tab_bytes)) { return }
+    let gone = states.keys.at(chosen).clone()
+    let _ = states.remove(gone)
+  }
+}
+
 fn snapshot<S: Clone>(app: view App<S>, id: view String) -> Option<Held<S>> {
   let now = now_ms()
   return app.states.with(|states| {
@@ -1052,8 +1170,9 @@ fn disposable<S>(states: view Map<String, Session<S>>) -> Int {
   return chosen
 }
 
-fn register<S: Clone>(app: view App<S>, id: view String, initial: view S, stored: Bool) -> Bool {
+fn register<S: Clone + State>(app: view App<S>, id: view String, initial: view S, stored: Bool) -> Bool {
   let now = now_ms()
+  let size = weigh(app, initial)
   return app.states.with(|states| {
     if states.contains(id) { return false }
     if states.len() >= app.maximum {
@@ -1068,7 +1187,8 @@ fn register<S: Clone>(app: view App<S>, id: view String, initial: view S, stored
       let gone = states.keys.at(disposable(states)).clone()
       let _ = states.remove(gone)
     }
-    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0, reported: 0, stored: stored })
+    states.insert(id.clone(), Session<S> { state: initial.clone(), touched: now, version: 0, reported: 0, stored: stored, bytes: size })
+    trim_tabs(app, states, id)
     return true
   })
 }
@@ -1092,7 +1212,7 @@ fn found<S: Clone + State>(app: view App<S>, id: view String) -> Result<Option<H
   var state = begin(app)
   let turn_held = take_turn(app)
   // another request may have brought it back first: that one is kept
-  if state.resume_session(id)? { let _ = register(app, id, state, true) }
+  if state.resume_session(session_of(id))? { let _ = register(app, id, state, true) }
   return Ok(snapshot(app, id))
 }
 
@@ -1163,19 +1283,22 @@ fn persist<S: Clone + State>(app: view App<S>, state: view S, old: view String, 
   var id = old.clone()
   match next {
     Some(fresh_id) => {
-      match state.end_session(old) {
+      match state.end_session(session_of(old)) {
         Ok(_) => {}
         Err(problem) => { print("yarrow: a session was not ended: {problem}") }
       }
       // a request with the old cookie may have resumed it meanwhile
-      app.states.with(|states| { let _ = states.remove(old) })
+      app.states.with(|states| {
+        let _ = states.remove(old)
+        if app.per_tab { forget_tabs(states, session_of(old)) }
+      })
       id = fresh_id.clone()
     }
     None => {}
   }
   match snapshot(app, id) {
     Some(held) => {
-      match held.state.save_session(id) {
+      match held.state.save_session(session_of(id)) {
         Ok(_) => {}
         Err(problem) => { print("yarrow: a session was not saved: {problem}") }
       }
@@ -1339,6 +1462,12 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
   if taken.renews {
     next = fresh()
     if next.is_none() { return Updated<S>.Unavailable }
+    // a new session, the same tab
+    if app.per_tab { next = Some("{next.unwrap()}.{tab_of(id)}") }
+  }
+  let size = weigh(app, changed)
+  if app.per_tab && app.tab_bytes > 0 && size > app.tab_bytes {
+    return Updated<S>.Rejected(String.from("the state of this tab is too large"))
   }
   let now = now_ms()
   return app.states.with(|states| {
@@ -1352,13 +1481,20 @@ fn change<S: Clone + State>(app: view App<S>, id: view String, page: view String
         let reported = states.vals.at(at).reported
         let stored = states.vals.at(at).stored
         let _ = states.remove(id)
-        states.insert(renewed.clone(), Session<S> { state: changed.clone(), touched: now, version: seen + 1, reported: reported, stored: stored })
+        // the other tabs were opened under the old identifier: a sign-out must reach them
+        if app.per_tab { forget_tabs(states, session_of(id)) }
+        states.insert(renewed.clone(), Session<S> { state: changed.clone(), touched: now, version: seen + 1, reported: reported, stored: stored, bytes: size })
       }
       None => {
         states.vals[at].state = changed.clone()
         states.vals[at].version = seen + 1
+        states.vals[at].bytes = size
         states.vals[at].touched = now
       }
+    }
+    match next {
+      Some(renewed) => { trim_tabs(app, states, renewed) }
+      None => { trim_tabs(app, states, id) }
     }
     return Updated<S>.Value(changed.clone(), taken.said.clone(), true, next.clone())
   })
@@ -1422,7 +1558,7 @@ fn feed_lines<S>(app: view App<S>, path: view String) -> List<String> {
 }
 
 // `nonce` "" leaves the script out (a static copy); `stored` names the `localStorage` entries, space separated
-fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String, stored: view String, build: view String) -> String {
+fn document(title: view String, summary: view String, nonce: view String, token: view String, fragment: view String, live: Bool, socket: Bool, theme: view String, styles: view String, stored: view String, build: view String, tab: view String) -> String {
   var page = String.from("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{strings.escape_html(title)}</title>")
   if !summary.is_empty() { page.push_str("<meta name=\"description\" content=\"{strings.escape_html(summary)}\">") }
   page.push_str("<style>")
@@ -1437,7 +1573,7 @@ fn document(title: view String, summary: view String, nonce: view String, token:
     return move page
   }
   let watched = if build.is_empty() { String.new() } else { " data-rx-dev=\"{build}\"" }
-  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}{kept}{watched}>{fragment}</main><script nonce=\"{nonce}\">")
+  page.push_str("<body><p id=\"rx-status\" role=\"status\"></p><main id=\"rx-root\" data-rx-token=\"{token}\"{marker}{kept}{watched}{tab}>{fragment}</main><script nonce=\"{nonce}\">")
   page.push_str(browser_script.script())
   page.push_str("</script></body></html>")
   return move page
@@ -1683,17 +1819,40 @@ fn spliced(text: view String, mark: view String, before: view String, after: vie
   return "{text.slice(0, at)}{before}{mark}{after}{text.slice(at + mark.len(), text.len())}"
 }
 
+fn tab_attribute(tab: view String) -> String {
+  if tab.is_empty() { return String.new() }
+  return " data-rx-tab=\"{tab}\""
+}
+
+// the headers of a page: what the policy lets it load
+fn policed<S>(app: view App<S>, answer: mut server.Response, nonce: view String) {
+  let sheets = if app.sheets { " 'self'" } else { "" }
+  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'{sheets}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{sources(app)}")
+}
+
+// Under `state_per_tab`, what a visitor with a session gets for a navigation: the address says nothing of the tab,
+// so the page is empty and its script asks again, saying which tab it is. No state is made for this answer.
+fn boot<S>(app: view App<S>, page: view Page<S>) -> server.Response {
+  let nonce = match fresh() {
+    Some(value) => { move value }
+    None => { return server.text(503, "session service unavailable") }
+  }
+  let html = document(page.title, page.summary, nonce, "", "<noscript><p>This page needs JavaScript.</p></noscript>", false, false, app.theme, app.styles, "", app.dev, " data-rx-tab=\"\" data-rx-boot")
+  var answer = server.response(200, "text/html; charset=utf-8", head_of(app, move html, nonce))
+  policed(app, answer, nonce)
+  return move answer
+}
+
 fn show<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, state: view S, new_cookie: Bool, path: view String) -> server.Response {
   let nonce = match fresh() {
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
   let heading = match state.title(path) { Some(text) => { move text } None => { page.title.clone() } }
-  let html = document(heading, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev)
+  let html = document(heading, page.summary, nonce, csrf(app, id), fragment(app, page, state, path), is_live(page), app.sockets, app.theme, app.styles, if id.is_empty() { String.new() } else { local_names(state) }, app.dev, tab_attribute(tab_of(id)))
   var answer = server.response(200, "text/html; charset=utf-8", head_of(app, move html, nonce))
-  let sheets = if app.sheets { " 'self'" } else { "" }
-  server.add_header(answer, "Content-Security-Policy", "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'{sheets}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'{sources(app)}")
-  if new_cookie { set_cookie(app, answer, id) }
+  policed(app, answer, nonce)
+  if new_cookie { set_cookie(app, answer, session_of(id)) }
   return move answer
 }
 
@@ -1704,7 +1863,7 @@ fn visit<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String
       if !local(to) { return server.text(500, "invalid redirect") }
       var answer = server.empty(303)
       server.add_header(answer, "Location", to)
-      if new_cookie { set_cookie(app, answer, id) }
+      if new_cookie { set_cookie(app, answer, session_of(id)) }
       return move answer
     }
     None => { return show(app, page, id, state, new_cookie, path) }
@@ -1716,12 +1875,15 @@ fn met<S: Clone + State>(app: view App<S>, id: view String, state: S, version: I
   var copy = state.clone()
   if !copy.visited(req.path, req)? { return Ok(Held<S> { state: move state, version: version }) }
   var kept = version
+  let size = weigh(app, copy)
   let writing = claim(app, id, false)
   app.states.with(|states| {
     let at = states.find(id)
     if writing.mine && at >= 0 && states.vals.at(at).version == version {
       states.vals[at].state = copy.clone()
       states.vals[at].version = version + 1
+      states.vals[at].bytes = size
+      trim_tabs(app, states, id)
       kept = version + 1
     }
   })
@@ -1739,12 +1901,15 @@ fn opened<S: Clone + State>(app: view App<S>, id: view String, state: S, version
     changed = true
   }
   if !changed { return Ok(move state) }
+  let size = weigh(app, copy)
   let writing = claim(app, id, false)
   app.states.with(|states| {
     let at = states.find(id)
     if writing.mine && at >= 0 && states.vals.at(at).version == version {
       states.vals[at].state = copy.clone()
       states.vals[at].version = version + 1
+      states.vals[at].bytes = size
+      trim_tabs(app, states, id)
     }
   })
   return Ok(move copy)
@@ -1765,12 +1930,78 @@ fn query_of(req: view server.Request) -> Option<Params> {
   return Some(move out)
 }
 
+// the page of the state already kept under `id`
+fn resumed_page<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, held: view Held<S>, req: view server.Request, asked: view Params) -> server.Response {
+  let greeted = met(app, id, held.state.clone(), held.version, req)
+  let seen = match move greeted {
+    Ok(value) => { move value }
+    Err(problem) => { return server.text(422, problem) }
+  }
+  match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
+    Ok(state) => {
+      var answer = visit(app, page, id, state, false, req.path)
+      set_vars(app, answer, state, Some(jar(app, state, req)))
+      return move answer
+    }
+    Err(problem) => { return server.text(422, problem) }
+  }
+}
+
+// a new state under `id`; `resume` names the session `resume_session` is asked for first, for a new tab of it
+fn new_page<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view String, resume: view Option<String>, new_cookie: Bool, req: view server.Request, asked: view Params) -> server.Response {
+  var initial = begin(app)
+  var brought = false
+  match resume {
+    Some(sid) => {
+      var stored = initial.clone()
+      let turn_held = take_turn(app)
+      match stored.resume_session(sid) {
+        Ok(found_one) => {
+          if found_one {
+            initial = move stored
+            brought = true
+          }
+        }
+        Err(problem) => {
+          print("yarrow: a session was not resumed: {problem}")
+          return server.text(503, "session service unavailable")
+        }
+      }
+    }
+    None => {}
+  }
+  let had = jar(app, initial, req)
+  if !brought && had.names.len() > 0 {
+    var restored = initial.clone()
+    match restored.restore_cookies(had) {
+      Ok(kept) => { if kept { initial = move restored } }
+      Err(problem) => { return server.text(422, problem) }
+    }
+  }
+  if !register(app, id, initial, brought) { return server.text(503, "session service unavailable") }
+  let greeted = met(app, id, move initial, 0, req)
+  let seen = match move greeted {
+    Ok(value) => { move value }
+    Err(problem) => { return server.text(422, problem) }
+  }
+  match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
+    Ok(state) => {
+      var answer = visit(app, page, id, state, new_cookie, req.path)
+      set_vars(app, answer, state, Some(move had))
+      return move answer
+    }
+    Err(problem) => { return server.text(422, problem) }
+  }
+}
+
 fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
   let asked = match query_of(req) {
     Some(value) => { move value }
     None => { return server.text(400, "bad query string") }
   }
-  match cookie(app, req) {
+  let held_cookie = cookie(app, req)
+  if app.per_tab { return tab_get(app, page, held_cookie, req, asked) }
+  match held_cookie {
     Some(id) => {
       let looked = found(app, id)
       let known = match move looked {
@@ -1781,21 +2012,7 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
         }
       }
       match known {
-        Some(held) => {
-          let greeted = met(app, id, held.state.clone(), held.version, req)
-          let seen = match move greeted {
-            Ok(value) => { move value }
-            Err(problem) => { return server.text(422, problem) }
-          }
-          match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
-            Ok(state) => {
-              var answer = visit(app, page, id, state, false, req.path)
-              set_vars(app, answer, state, Some(jar(app, state, req)))
-              return move answer
-            }
-            Err(problem) => { return server.text(422, problem) }
-          }
-        }
+        Some(held) => { return resumed_page(app, page, id, held, req, asked) }
         None => {}
       }
     }
@@ -1805,35 +2022,54 @@ fn page_get<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view se
     Some(value) => { move value }
     None => { return server.text(503, "session service unavailable") }
   }
-  var initial = begin(app)
-  let had = jar(app, initial, req)
-  if had.names.len() > 0 {
-    var restored = initial.clone()
-    match restored.restore_cookies(had) {
-      Ok(kept) => { if kept { initial = move restored } }
-      Err(problem) => { return server.text(422, problem) }
+  return new_page(app, page, id, None, true, req, asked)
+}
+
+// `page_get` under `state_per_tab`
+fn tab_get<S: Clone + State>(app: view App<S>, page: view Page<S>, held_cookie: view Option<String>, req: view server.Request, asked: view Params) -> server.Response {
+  let told = server.header(req, "x-yarrow-tab")
+  var sid = String.new()
+  var new_cookie = false
+  var resume: Option<String> = None
+  match held_cookie {
+    Some(value) => {
+      if told.is_none() { return boot(app, page) }
+      sid = value.clone()
+      resume = Some(value.clone())
+      match tab_key(value, told) {
+        Some(key) => {
+          match snapshot(app, key) {
+            Some(held) => { return resumed_page(app, page, key, held, req, asked) }
+            None => {}
+          }
+        }
+        None => {}
+      }
+    }
+    None => {
+      sid = match fresh() {
+        Some(value) => { move value }
+        None => { return server.text(503, "session service unavailable") }
+      }
+      new_cookie = true
     }
   }
-  if !register(app, id, initial, false) { return server.text(503, "session service unavailable") }
-  let greeted = met(app, id, move initial, 0, req)
-  let seen = match move greeted {
-    Ok(value) => { move value }
-    Err(problem) => { return server.text(422, problem) }
+  // an identifier the browser chose is never taken: an unknown one gets a new tab
+  let tab = match fresh() {
+    Some(value) => { move value }
+    None => { return server.text(503, "session service unavailable") }
   }
-  match opened(app, id, seen.state.clone(), seen.version, req.path, asked) {
-    Ok(state) => {
-      var answer = visit(app, page, id, state, true, req.path)
-      set_vars(app, answer, state, Some(move had))
-      return move answer
-    }
-    Err(problem) => { return server.text(422, problem) }
-  }
+  return new_page(app, page, "{sid}.{tab}", resume, new_cookie, req, asked)
 }
 
 fn page_post<S: Clone + State>(app: view App<S>, page: view Page<S>, req: view server.Request) -> server.Response {
-  let id = match cookie(app, req) {
+  let sid = match cookie(app, req) {
     Some(value) => { move value }
     None => { return server.text(401, "session required") }
+  }
+  let id = match event_key(app, sid, req) {
+    Some(value) => { move value }
+    None => { return server.text(400, "tab required") }
   }
   let data = match payload(req) {
     Ok(value) => { move value }
@@ -1959,6 +2195,7 @@ fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view Stri
       Ok(value) => { value }
       Err(problem) => { return server.text(422, problem) }
     }
+    let size = weigh(app, copy)
     let writing = claim(app, id, false)
     app.states.with(|states| {
       let at = states.find(id)
@@ -1967,6 +2204,8 @@ fn restore<S: Clone + State>(app: view App<S>, page: view Page<S>, id: view Stri
         if kept {
           states.vals[at].state = copy.clone()
           states.vals[at].version = version + 1
+          states.vals[at].bytes = size
+          trim_tabs(app, states, id)
           committed = true
         }
       }
@@ -2046,7 +2285,7 @@ fn answer_event<S: Clone + State>(app: view App<S>, page: view Page<S>, state: v
   match next_session {
     Some(session) => {
       server.add_header(answer, "X-Yarrow-Token", csrf(app, session))
-      set_cookie(app, answer, session)
+      set_cookie(app, answer, session_of(session))
     }
     None => {}
   }
@@ -2156,6 +2395,7 @@ fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
       break
     }
     var done = false
+    let size = weigh(app, copy)
     let writing = claim(app, job.sid, false)
     app.states.with(|states| {
       let at = states.find(job.sid)
@@ -2163,6 +2403,8 @@ fn run_step<S: Clone + State>(app: view App<S>, job: view Job) -> Bool {
         states.vals[at].state = copy.clone()
         states.vals[at].version = version + 1
         states.vals[at].reported = states.vals.at(at).reported + 1
+        states.vals[at].bytes = size
+        trim_tabs(app, states, job.sid)
         done = true
       }
     })
@@ -2334,7 +2576,12 @@ fn lost_page<S: Clone + State>(app: view App<S>, req: view server.Request) -> se
     None => { return server.text(404, "no such page") }
     Some(page) => {
       let known = match cookie(app, req) {
-        Some(id) => { snapshot(app, id) }
+        Some(sid) => {
+          match event_key(app, sid, req) {
+            Some(id) => { snapshot(app, id) }
+            None => { None }
+          }
+        }
         None => { None }
       }
       let state = kept_or_new(app, known)
@@ -2359,7 +2606,18 @@ impl < S: Clone + State > server.Handler for App<S> {
     if origins > 1 { return false }
     if blocked(self, req).is_some() { return false }
     match cookie(self, req) {
-      Some(id) => {
+      Some(sid) => {
+        let id = match stream_key(self, sid, req) {
+          Some(value) => { move value }
+          None => { return false }
+        }
+        // a tab is brought back by its events, which prove with their token that the server made it
+        if self.per_tab {
+          match snapshot(self, id) {
+            Some(held) => { return denied(self.routes.entries.at(index), held.state).is_none() }
+            None => { return false }
+          }
+        }
         match found(self, id) {
           Ok(known) => {
             match known {
@@ -2376,7 +2634,11 @@ impl < S: Clone + State > server.Handler for App<S> {
 
   fn upgraded(view self, req: view server.Request, socket: mut websocket.Socket) {
     let page = self.routes.entries.at(self.routes.find(req.path))
-    let id = match cookie(self, req) {
+    let sid = match cookie(self, req) {
+      Some(value) => { move value }
+      None => { return }
+    }
+    let id = match stream_key(self, sid, req) {
       Some(value) => { move value }
       None => { return }
     }
@@ -2408,10 +2670,17 @@ impl < S: Clone + State > server.Handler for App<S> {
       None => {}
     }
     let page = self.routes.entries.at(self.routes.find(req.path))
-    let id = match cookie(self, req) {
+    let sid = match cookie(self, req) {
       Some(value) => { move value }
       None => {
         let refused = out.start(401, "text/plain")
+        return
+      }
+    }
+    let id = match stream_key(self, sid, req) {
+      Some(value) => { move value }
+      None => {
+        let refused = out.start(400, "text/plain")
         return
       }
     }
@@ -2420,7 +2689,7 @@ impl < S: Clone + State > server.Handler for App<S> {
       let refused = out.start(503, "text/plain")
     } else {
       // after a restart the stream is what comes back first; a session that cannot be resumed ends it
-      let _ = found(self, id)
+      if !self.per_tab { let _ = found(self, id) }
       push(self, page, id, req.path, out)
     }
   }
@@ -2713,7 +2982,7 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   // without the script there is nothing to run, and a form must not put what was typed in an address
   let policy = "<meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline' 'self'; form-action 'none'; base-uri 'none'{sources(app)}\">"
   let heading = match state.title(path) { Some(text) => { move text } None => { page.title.clone() } }
-  let shown = document(heading, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "")
+  let shown = document(heading, page.summary, "", "", fragment(app, page, state, path), false, false, app.theme, app.styles, "", "", "")
   let html = head_of(app, shown.replace("<meta charset=\"utf-8\">", policy), "")
   match fs.create_dir_all(folder) {
     Ok(_) => {}

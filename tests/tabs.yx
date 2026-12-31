@@ -1,0 +1,207 @@
+// `state_per_tab`: a state for each tab, named only together with the visitor's session.
+import yarrow
+import testing
+import ui
+import std.http.server
+import std.time
+
+struct Site { clicks: Int, who: String }
+derive Clone for Site
+
+fn seed() -> Site { return Site { clicks: 0, who: String.new() } }
+
+fn home(state: view Site) -> ui.Node {
+  var screen = ui.stack()
+  screen.append(ui.paragraph("Clicks: {state.clicks}."))
+  screen.append(ui.paragraph("Who: {state.who}."))
+  screen.append(ui.button("+1", "add", ""))
+  return move screen
+}
+
+fn private(state: view Site) -> ui.Node { return ui.paragraph("Private to {state.who}.") }
+
+fn signed(state: view Site) -> Option<String> {
+  if state.who.is_empty() { return Some(String.from("/")) }
+  return None
+}
+
+impl yarrow.State for Site {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    if event.action.eq("add") { self.clicks = self.clicks + 1 }
+    if event.action.eq("in") { self.who = String.from("ana") }
+    if event.action.eq("grow") { self.who = String.from("a much longer name than the budget allows") }
+    return Ok(true)
+  }
+
+  fn renew(view self, page: view String, event: view yarrow.Event) -> Bool { return event.action.eq("in") }
+
+  fn footprint(view self) -> Int { return 10 + self.who.len() }
+}
+
+fn site(tabs: Int, bytes: Int) -> yarrow.App<Site> {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Clicks", home)
+  let secret = routes.add("/private", "Private", private)
+  let guarded = routes.guard("/private", signed)
+  var app = yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap()
+  app.state_per_tab()
+  app.limit_tabs(tabs)
+  app.limit_tab_memory(bytes)
+  return move app
+}
+
+fn raw(client: view server.TestClient<yarrow.App<Site>>, head: view String) -> server.Response {
+  return client.request("{head}Host: localhost\r\n\r\n").unwrap()
+}
+
+test "each tab of a visitor has its own state, and a reload keeps it" {
+  let app = server.test_client(site(16, 0))
+  var one = testing.browser()
+  assert(testing.open(app, one, "/").status == 200)
+  assert(one.tab.len() == 48)
+  var two = testing.another_tab(one)
+  assert(testing.open(app, two, "/").status == 200)
+  assert(two.tab.len() == 48 && !two.tab.eq(one.tab))
+  assert(two.cookie.eq(one.cookie))
+  assert(!two.token.eq(one.token))
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  assert(testing.send(app, two, "/", "click", "add", "").status == 200)
+  assert(testing.open(app, one, "/").body.contains("Clicks: 2."))
+  assert(testing.open(app, two, "/").body.contains("Clicks: 1."))
+}
+
+test "a navigation with a session gets an empty page and makes no state" {
+  let app = server.test_client(site(1, 0))
+  var one = testing.browser()
+  let first = testing.open(app, one, "/")
+  assert(first.body.contains("Clicks: 0."))
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  let shell = raw(app, "GET / HTTP/1.1\r\nCookie: {one.cookie}\r\n")
+  assert(shell.status == 200)
+  assert(shell.body.contains(" data-rx-tab=\"\" data-rx-boot"))
+  assert(shell.body.contains("data-rx-token=\"\""))
+  assert(!shell.body.contains("Clicks"))
+  assert(testing.header(shell, "Set-Cookie").is_empty())
+  assert(testing.header(shell, "Content-Security-Policy").contains("script-src 'nonce-"))
+  // had it made a state, the only one allowed would have given way to it
+  assert(testing.open(app, one, "/").body.contains("Clicks: 1."))
+}
+
+test "a tab is bound to its session and only the server names it" {
+  let app = server.test_client(site(16, 0))
+  var victim = testing.browser()
+  let page = testing.open(app, victim, "/")
+  assert(testing.send(app, victim, "/", "click", "add", "").status == 200)
+  var thief = testing.browser()
+  let other = testing.open(app, thief, "/")
+  // the victim's tab with the thief's session: a new tab with a new identifier, nothing of the victim's
+  var stolen = testing.another_tab(thief)
+  stolen.tab = victim.tab.clone()
+  let seen = testing.open(app, stolen, "/")
+  assert(seen.body.contains("Clicks: 0."))
+  assert(!stolen.tab.eq(victim.tab))
+  // the victim's tab and token with the thief's session
+  var forged = testing.another_tab(thief)
+  forged.tab = victim.tab.clone()
+  forged.token = victim.token.clone()
+  assert(testing.send(app, forged, "/", "click", "add", "").status == 403)
+  // a token is for one tab only
+  var mixed = testing.another_tab(victim)
+  let second = testing.open(app, mixed, "/")
+  mixed.token = victim.token.clone()
+  assert(testing.send(app, mixed, "/", "click", "add", "").status == 403)
+  // without a tab, or with something else in its place
+  var none = testing.another_tab(victim)
+  none.token = victim.token.clone()
+  assert(testing.send(app, none, "/", "click", "add", "").status == 400)
+  none.tab = String.from("../x")
+  assert(testing.send(app, none, "/", "click", "add", "").status == 400)
+  // an identifier the browser made up is not taken
+  var chosen = testing.another_tab(victim)
+  chosen.tab = String.from("000000000000000000000000000000000000000000000000")
+  let fresh = testing.open(app, chosen, "/")
+  assert(!chosen.tab.starts_with("00000000"))
+  assert(testing.open(app, victim, "/").body.contains("Clicks: 1."))
+}
+
+test "one visitor keeps a bounded number of tabs, and others are not touched" {
+  let app = server.test_client(site(2, 0))
+  var stranger = testing.browser()
+  let page = testing.open(app, stranger, "/")
+  var one = testing.browser()
+  let first = testing.open(app, one, "/")
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  time.sleep(time.millis(5))
+  var two = testing.another_tab(one)
+  let second = testing.open(app, two, "/")
+  assert(testing.send(app, two, "/", "click", "add", "").status == 200)
+  time.sleep(time.millis(5))
+  var three = testing.another_tab(one)
+  let third = testing.open(app, three, "/")
+  assert(testing.send(app, three, "/", "click", "add", "").status == 200)
+  assert(testing.send(app, two, "/", "click", "add", "").status == 200)
+  assert(testing.send(app, one, "/", "click", "add", "").status == 401)
+  assert(testing.send(app, stranger, "/", "click", "add", "").status == 200)
+}
+
+test "what the tabs of a visitor hold together is bounded" {
+  let app = server.test_client(site(16, 25))
+  var one = testing.browser()
+  let first = testing.open(app, one, "/")
+  time.sleep(time.millis(5))
+  var two = testing.another_tab(one)
+  let second = testing.open(app, two, "/")
+  time.sleep(time.millis(5))
+  var three = testing.another_tab(one)
+  let third = testing.open(app, three, "/")
+  // two states of 10 fit, the third pushes the oldest out
+  assert(testing.send(app, one, "/", "click", "add", "").status == 401)
+  assert(testing.send(app, three, "/", "click", "add", "").status == 200)
+  let large = testing.send(app, three, "/", "click", "grow", "")
+  assert(large.status == 422)
+  assert(testing.open(app, three, "/").body.contains("Who: ."))
+}
+
+test "a new identifier keeps the tab that asked and ends the others" {
+  let app = server.test_client(site(16, 0))
+  var one = testing.browser()
+  let first = testing.open(app, one, "/")
+  var two = testing.another_tab(one)
+  let second = testing.open(app, two, "/")
+  assert(testing.send(app, two, "/", "click", "add", "").status == 200)
+  let tab = one.tab.clone()
+  var before = testing.another_tab(one)
+  before.tab = one.tab.clone()
+  before.token = one.token.clone()
+  let reply = testing.send(app, one, "/", "click", "in", "")
+  assert(reply.status == 200)
+  let went = testing.follow(one, reply)
+  assert(!one.cookie.eq(before.cookie))
+  assert(testing.open(app, one, "/").body.contains("Who: ana."))
+  assert(one.tab.eq(tab))
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  // the old cookie with the old token finds nothing
+  assert(testing.send(app, before, "/", "click", "add", "").status == 401)
+  // the other tab, now with the new cookie and its old token
+  two.cookie = one.cookie.clone()
+  assert(testing.send(app, two, "/", "click", "add", "").status == 403)
+  let again = testing.open(app, two, "/")
+  assert(again.body.contains("Clicks: 0.") && again.body.contains("Who: ."))
+  // a guarded page is judged by the state of the tab that asks
+  assert(testing.open(app, one, "/private").body.contains("Private to ana."))
+  assert(testing.open(app, two, "/private").status == 303)
+}
+
+test "without state_per_tab the tabs of a visitor share the state" {
+  var routes = yarrow.pages<Site>()
+  let added = routes.add("/", "Clicks", home)
+  let app = server.test_client(yarrow.app(move routes, seed, "a secret of at least thirty-two bytes").unwrap())
+  var one = testing.browser()
+  let first = testing.open(app, one, "/")
+  assert(one.tab.is_empty() && !first.body.contains(" data-rx-tab="))
+  var two = testing.another_tab(one)
+  two.token = one.token.clone()
+  assert(testing.send(app, one, "/", "click", "add", "").status == 200)
+  assert(testing.open(app, two, "/").body.contains("Clicks: 1."))
+}

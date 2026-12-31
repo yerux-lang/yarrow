@@ -170,6 +170,7 @@ tables: Table.fn handle(mut self, key: view String, event: view yarrow.Event) ->
 tables: Table.fn render(view self, key: view String, headers: view List<String>, rows: view List<List<String>>) -> ui.Node
 tables: fn table(size: Int) -> Table
 tables: struct Table
+testing: fn another_tab(visitor: view Browser) -> Browser
 testing: fn browser() -> Browser
 testing: fn connect(port: Int, visitor: view Browser, path: view String, headers: view List<String>) -> Result<websocket.Socket, String>
 testing: fn cookies(visitor: view Browser) -> String
@@ -334,6 +335,8 @@ yarrow: App.fn hub(view self) -> Hub
 yarrow: App.fn language(mut self, code: view String) -> Bool
 yarrow: App.fn limit_sessions(mut self, count: Int)
 yarrow: App.fn limit_streams(mut self, count: Int)
+yarrow: App.fn limit_tab_memory(mut self, bytes: Int)
+yarrow: App.fn limit_tabs(mut self, count: Int)
 yarrow: App.fn limit_task_steps(mut self, count: Int)
 yarrow: App.fn link_tag(mut self, rel: view String, href: view String) -> Bool
 yarrow: App.fn live_for(mut self, milliseconds: Int)
@@ -349,6 +352,7 @@ yarrow: App.fn plugins(view self) -> List<String>
 yarrow: App.fn require_secure_cookies(mut self)
 yarrow: App.fn script(mut self, path: view String) -> Bool
 yarrow: App.fn sitemap(mut self, origin: view String) -> Bool
+yarrow: App.fn state_per_tab(mut self)
 yarrow: App.fn stylesheet(mut self, path: view String) -> Bool
 yarrow: App.fn use_styles(mut self, css: view String) -> Bool
 yarrow: App.fn use_task_workers(mut self, count: Int)
@@ -395,6 +399,7 @@ yarrow: State.fn committed(view self, page: view String, event: view Event)
 yarrow: State.fn cookie_vars(view self) -> List<(String, String)>
 yarrow: State.fn effects(view self, page: view String, event: view Event) -> List<Effect>
 yarrow: State.fn end_session(view self, sid: view String) -> Result<Bool, String>
+yarrow: State.fn footprint(view self) -> Int
 yarrow: State.fn load(mut self, page: view String) -> Result<Bool, String>
 yarrow: State.fn local_vars(view self) -> List<(String, String)>
 yarrow: State.fn prepare(mut self, page: view String, event: view Event) -> Result<Bool, String>

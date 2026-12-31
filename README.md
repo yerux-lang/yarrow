@@ -164,6 +164,28 @@ optional methods of `State` do the rest:
 When `prepare` answers `Ok(true)`, `update` works on the copy it filled; if another event of the same session was
 committed in between, the answer is 409. See [accounts](examples/accounts/).
 
+## A state for each tab
+
+By default every tab of a visitor shows and changes the same state. With `app.state_per_tab()` each tab has its
+own, as `sessionStorage` gives the page its own entries (in the TOML of `App.configure`: `server.state_per_tab`).
+
+- A tab is named by an identifier the server makes, and is only looked up together with the visitor's signed
+  session cookie. The token of each event is tied to both.
+- The identifier lives in `sessionStorage` between two pages: a reload keeps the state; a new or duplicated tab
+  gets one of its own.
+- A navigation from a visitor who already has a session gets an empty page, whose script asks again naming its tab.
+  These pages need the script. A first visit, without a session, gets the whole page at once.
+- One visitor keeps at most 16 tabs (`limit_tabs`, `limits.tabs`); the one idle longest makes room. Tabs expire
+  like sessions, and each counts towards `limit_sessions`. To bound memory too, give `State.footprint` (about how
+  many bytes a state holds) and `limit_tab_memory` (`limits.tab_memory`, 1 MiB unless said).
+- A new tab starts from `init`, or from what `resume_session` brings back for the session, and after each event
+  `save_session` is called with the state of the tab that sent it. That is the way to share a sign-in between
+  tabs: without it, each tab signs in by itself.
+- `renew` gives a new session identifier and keeps only the tab that asked: the others start again, so a sign-out
+  reaches all of them.
+
+In tests, `testing.another_tab(visitor)` is a second tab of the same browser.
+
 ## State that survives a restart
 
 State lives in memory. Three more optional methods of `State` bind it to the session cookie in storage of your
@@ -232,7 +254,7 @@ drops the change, the whole chain is dropped. `Upload.kind()` says "png", "jpeg"
 "unknown" from the first bytes. A `*` segment is never checked: do not turn it into a file name.
 Events carry at most 128 fields and 8192 bytes of value, and a published line is cut to 4096 bytes.
 `widgets.pie_chart(label, names, values)` and `area_chart(label, values)` complete the charts;
-`widgets.icon(name, description)` draws one of about a hundred small icons (`widgets.icon_names()` lists them) and
+`widgets.icon(name, description)` draws one of about two hundred small icons (`widgets.icon_names()` lists them) and
 `widgets.shaped_icon(path, description)` one of yours;
 `widgets.theme_scope("dark", content)` shows part of a page in the other colours, for a switch that you keep in
 your state.
@@ -378,7 +400,8 @@ is the truth. Names are letters, digits and `_`, 16 of each kind, values up to 2
 an empty value removes the entry. The visitor can read and change them: check what comes back.
 
 `session_vars` does the same with `sessionStorage`, which the browser forgets when the tab is closed; `restore_local`
-receives both, so they take different names. The state is still one for all the tabs of a session.
+receives both, so they take different names. The state on the server is one for all the tabs of a session unless
+you ask for [a state for each tab](#a-state-for-each-tab).
 
 ## Sheets, shared values, steps and plugins
 
@@ -532,7 +555,7 @@ program is copied as it is, so build it for the server's processor; one that use
 | `yarrow.models` | `model`, `integer real text blob`, `Column.required unique default`, `Model.insert get all find update delete count`, `Row`, `migration`, `create_table`, `add_column`, `migrate`, `current_version` |
 | `yarrow.testing` | `browser`, `open`, `send`, `post`, `listen`, `follow`, `header`, `fetch`, `connect`, `run_tasks`, `kept`, `cookies`, with `server.test_client(app)` |
 
-Everything shown is HTML-escaped. Each event carries a token tied to the session, the session cookie is signed and
+Everything shown is HTML-escaped. Each event carries a token tied to the session (and to the tab, under `state_per_tab`), the session cookie is signed and
 `HttpOnly`, and the page runs only its own script (a nonce in `Content-Security-Policy`). Authorize actions in
 `update`: any client can send any action name.
 
@@ -542,7 +565,7 @@ Inventory: the `reflex` package, its component packages, docs and examples.
 
 | Area | Covered | Pending or not possible yet |
 | --- | --- | --- |
-| State | per-visitor state, component state, validated updates, shared live feed, state shared by all visitors, event chaining (`then`), cookies and `localStorage` | cached vars, substates, mixins |
+| State | per-visitor state, per-tab state, component state, validated updates, shared live feed, state shared by all visitors, event chaining (`then`), cookies and `localStorage` | cached vars, substates, mixins |
 | Events | click, change, submit, debounced input, Enter and arrow keys, blur, announce, publish from a thread, after-commit hook, on load, background jobs with updates step by step | updates from inside `update` itself |
 | Pages | several routes, path parameters and wildcards (live pages too), a 404 page, titles, descriptions, live pages, navigation without reload, redirects from events, guarded pages | query strings |
 | Layout and text | stack, row, grid, responsive grid, card, headings, quote, code, lists, divider, spacer | breakpoints |
