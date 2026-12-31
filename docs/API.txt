@@ -9,6 +9,11 @@ charts: fn radial_bar(label: view String, labels: view List<String>, values: vie
 charts: fn scatter(label: view String, xs: view List<Int>, ys: view List<Int>) -> ui.Node
 charts: fn series(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node
 charts: fn treemap(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
+common: Common.fn beat(view self) -> Shared<Atomic<Int>>
+common: Common.fn read<R>(view self, look: view fn(view T) -> R) -> R
+common: Common.fn write<R>(view self, change: view fn(mut T) -> R) -> R
+common: fn common<T>(value: T) -> Common<T>
+common: struct Common
 deploy: fn write(directory: view String, program: view String, domain: view String, port: Int, largest: Int) -> Result<List<String>, String>
 forms: Field.fn rule(self, rule: Rule) -> Field
 forms: Form.fn add(mut self, field: Field)
@@ -52,6 +57,7 @@ i18n: struct Catalog
 models: Column.fn default(self, value: sql.Value) -> Column
 models: Column.fn required(self) -> Column
 models: Column.fn unique(self) -> Column
+models: Column.fn was(self, name: view String) -> Column
 models: Kind.Blob
 models: Kind.Integer
 models: Kind.Real
@@ -73,6 +79,7 @@ models: Model.fn read_all(view self, rows: view sql.Rows) -> List<Row>
 models: Model.fn row(view self) -> Row
 models: Model.fn update(view self, db: view store.Db, row: view Row) -> Result<Bool, String>
 models: Model.fn values_of(view self, row: view Row) -> Result<List<sql.Value>, String>
+models: Model.fn was(mut self, table: view String)
 models: Row.fn float(view self, name: view String) -> Float
 models: Row.fn get(view self, name: view String) -> sql.Value
 models: Row.fn int(view self, name: view String) -> Int
@@ -227,6 +234,23 @@ ui: fn stack() -> Node
 ui: fn text(value: view String) -> Node
 ui: struct Node
 ui: struct Props
+widgets: Cell.Choice(List<String>)
+widgets: Cell.Fixed
+widgets: Cell.Integer
+widgets: Cell.Number
+widgets: Cell.Text
+widgets: Cell.Toggle
+widgets: Sheet.fn column(mut self, at: Int, cell: Cell) -> Bool
+widgets: Sheet.fn draw(view self, rows: view List<List<String>>) -> ui.Node
+widgets: Sheet.fn select(mut self, picked: view List<String>)
+widgets: Sheet.fn window(mut self, first: Int, total: Int, height: Int)
+widgets: SheetEvent.Edit(Int, String, String)
+widgets: SheetEvent.Pick(String, Bool)
+widgets: SheetEvent.PickAll(Bool)
+widgets: SheetEvent.Scroll(Int)
+widgets: enum Cell
+widgets: enum SheetEvent
+widgets: fn accepts(cell: view Cell, value: view String) -> Bool
 widgets: fn accordion_item(group: view String, title: view String, content: ui.Node) -> ui.Node
 widgets: fn area_chart(label: view String, values: view List<Int>) -> ui.Node
 widgets: fn aspect_ratio(width: Int, height: Int, content: ui.Node) -> ui.Node
@@ -258,6 +282,7 @@ widgets: fn grid(columns: Int) -> ui.Node
 widgets: fn grid_auto(least: Int) -> ui.Node
 widgets: fn hover_card(content: ui.Node, card: ui.Node) -> ui.Node
 widgets: fn icon(name: view String, description: view String) -> ui.Node
+widgets: fn icon_names() -> List<String>
 widgets: fn image(source: view String, alternative: view String) -> ui.Node
 widgets: fn inset(content: ui.Node) -> ui.Node
 widgets: fn line_chart(label: view String, values: view List<Int>) -> ui.Node
@@ -277,6 +302,9 @@ widgets: fn row() -> ui.Node
 widgets: fn scroll_area(height: Int, content: ui.Node) -> ui.Node
 widgets: fn section(title: view String) -> ui.Node
 widgets: fn segmented_control(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
+widgets: fn shaped_icon(shape: view String, description: view String) -> ui.Node
+widgets: fn sheet(action: view String, headers: view List<String>) -> Sheet
+widgets: fn sheet_event(action: view String, sent: view String, value: view String) -> Option<SheetEvent>
 widgets: fn skeleton(lines: Int) -> ui.Node
 widgets: fn slider(name: view String, value: Int, least: Int, most: Int, on_change: view String) -> ui.Node
 widgets: fn spacer(size: Int) -> ui.Node
@@ -290,6 +318,7 @@ widgets: fn toast(message: view String) -> ui.Node
 widgets: fn tooltip(content: ui.Node, text: view String) -> ui.Node
 widgets: fn video(source: view String) -> ui.Node
 widgets: fn wide_only(content: ui.Node) -> ui.Node
+widgets: struct Sheet
 yarrow: App.fn after(mut self, finish: shared fn(view server.Request, mut server.Response))
 yarrow: App.fn allow_images(mut self)
 yarrow: App.fn allow_media(mut self)
@@ -300,6 +329,7 @@ yarrow: App.fn configure(mut self, path: view String) -> Result<Bool, String>
 yarrow: App.fn connection_message(mut self, text: view String)
 yarrow: App.fn every(mut self, milliseconds: Int, job: shared fn(view S, Hub)) -> Bool
 yarrow: App.fn favicon(mut self, path: view String) -> Bool
+yarrow: App.fn follow<T>(mut self, shared: view common.Common<T>)
 yarrow: App.fn hub(view self) -> Hub
 yarrow: App.fn language(mut self, code: view String) -> Bool
 yarrow: App.fn limit_sessions(mut self, count: Int)
@@ -314,6 +344,8 @@ yarrow: App.fn on_browser_error(mut self, report: shared fn(view String))
 yarrow: App.fn on_panic(mut self, report: shared fn(view S, view String))
 yarrow: App.fn on_start(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn on_stop(mut self, job: shared fn(view S, Hub))
+yarrow: App.fn plug<P: Plugin>(mut self, plugin: view P) -> Result<Bool, String>
+yarrow: App.fn plugins(view self) -> List<String>
 yarrow: App.fn require_secure_cookies(mut self)
 yarrow: App.fn script(mut self, path: view String) -> Bool
 yarrow: App.fn sitemap(mut self, origin: view String) -> Bool
@@ -330,6 +362,7 @@ yarrow: Effect.Copy(String)
 yarrow: Effect.Download(String, String)
 yarrow: Effect.Focus(String)
 yarrow: Effect.Open(String)
+yarrow: Effect.Run(String)
 yarrow: Effect.ScrollTo(String)
 yarrow: Effect.SetValue(String, String)
 yarrow: Effect.Title(String)
@@ -337,6 +370,15 @@ yarrow: Effect.Toast(String)
 yarrow: Effect.Visit(String)
 yarrow: Event.fn field(view self, name: view String) -> Option<String>
 yarrow: Event.fn within(view self, key: view String) -> Option<Event>
+yarrow: Extension.fn after(mut self, finish: shared fn(view server.Request, mut server.Response))
+yarrow: Extension.fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response)
+yarrow: Extension.fn assets(mut self, prefix: view String, folder: view String)
+yarrow: Extension.fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>)
+yarrow: Extension.fn link_tag(mut self, rel: view String, href: view String)
+yarrow: Extension.fn meta(mut self, name: view String, content: view String)
+yarrow: Extension.fn script(mut self, path: view String)
+yarrow: Extension.fn styles(mut self, css: view String)
+yarrow: Extension.fn stylesheet(mut self, path: view String)
 yarrow: Hub.fn publish(view self, path: view String, line: view String)
 yarrow: Pages.fn add(mut self, path: view String, title: view String, display: shared fn(view S) -> ui.Node) -> Result<Bool, String>
 yarrow: Pages.fn add_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params) -> ui.Node) -> Result<Bool, String>
@@ -346,6 +388,8 @@ yarrow: Pages.fn live(mut self, path: view String, title: view String, display: 
 yarrow: Pages.fn live_with(mut self, path: view String, title: view String, display: shared fn(view S, view Params, view List<String>) -> ui.Node) -> Result<Bool, String>
 yarrow: Pages.fn missing(mut self, title: view String, display: shared fn(view S) -> ui.Node)
 yarrow: Params.fn get(view self, name: view String) -> String
+yarrow: Plugin.fn install(view self, parts: mut Extension) -> Result<Bool, String>
+yarrow: Plugin.fn name(view self) -> String
 yarrow: State.fn announce(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn committed(view self, page: view String, event: view Event)
 yarrow: State.fn cookie_vars(view self) -> List<(String, String)>
@@ -390,11 +434,13 @@ yarrow: fn serve_at<S: Clone + State>(site: App<S>, host: view String, port: Int
 yarrow: fn serve_on<S: Clone + State>(listener: view net.TcpListener, site: App<S>, stop: view server.Stop)
 yarrow: struct App
 yarrow: struct Event
+yarrow: struct Extension
 yarrow: struct Hub
 yarrow: struct Pages
 yarrow: struct Params
 yarrow: struct Upload
 yarrow: trait Component
+yarrow: trait Plugin
 yarrow: trait State
 zones: Zone.fn format(view self, seconds: Int, pattern: view String) -> String
 zones: Zone.fn offset(view self, seconds: Int) -> Int

@@ -183,6 +183,7 @@
       } else if (kind === 'title') env.title(value);
       else if (kind === 'toast') env.toast(value);
       else if (kind === 'alert') env.alert(value);
+      else if (kind === 'run') env.run(value);
       else if (kind === 'set') {
         const item = find(value);
         if (item) item.value = name || '';
@@ -290,8 +291,21 @@
     return sent;
   }
 
+  // The row to ask for when a windowed sheet shows rows it was not given (`data-rx-rows`), or null.
+  function wantedRow(box) {
+    const number = name => Number(box.getAttribute(name)) || 0;
+    const height = number('data-rx-row') || 36;
+    const first = number('data-rx-first');
+    const count = number('data-rx-count');
+    const total = number('data-rx-total');
+    const top = Math.max(0, Math.min(total - 1, Math.floor(box.scrollTop / height)));
+    const seen = Math.ceil(box.clientHeight / height);
+    const last = Math.min(total, top + seen);
+    return top < first || last > first + count ? top : null;
+  }
+
   if (typeof document === 'undefined') {
-    module.exports = { anyKeyTarget, keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
+    module.exports = { wantedRow, anyKeyTarget, keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
@@ -488,6 +502,8 @@
     if (location.pathname + location.search !== shown) visit(location.pathname + location.search, false);
   });
 
+  // how many events in a row were asked for by the server (`Effect.Run`)
+  let chained = 0;
   // elements marked `once` whose event is on its way
   const busy = new Set();
   // when each throttled element last sent
@@ -520,6 +536,10 @@
       setTimeout(() => note.remove(), 4000);
     },
     alert: message => window.alert(message),
+    run: action => {
+      // answers that ask for another event again and again stop here
+      if (chained++ < 100) act(action);
+    },
     call: (name, value) => window.dispatchEvent(new CustomEvent('yarrow:call', { detail: { name, value } })),
     visit: url => location.assign(url),
     open: url => window.open(url, '_blank', 'noopener,noreferrer')
@@ -577,6 +597,7 @@
         if (from) return;
         const next = response.headers.get('X-Yarrow-Location');
         const asked = commands(response.headers.get('X-Yarrow-Do') || '');
+        if (!asked.some(one => one.kind === 'run')) chained = 0;
         if (next) {
           visit(next, true);
           pending = pending.then(() => perform(asked, env));
@@ -661,6 +682,23 @@
     timers.delete(item);
     changed(item);
   });
+  // scroll does not bubble: it is taken on its way down
+  const asking = new Set();
+  function sight(box) {
+    const row = wantedRow(box);
+    if (row === null || asking.has(box)) return;
+    asking.add(box);
+    send('change', box.getAttribute('data-rx-rows'), String(row), null);
+    pending = pending.then(() => {
+      asking.delete(box);
+      // the visitor may have gone on while the rows came
+      if (root.contains(box) && wantedRow(box) !== null && wantedRow(box) !== row) sight(box);
+    });
+  }
+  root.addEventListener('scroll', event => {
+    const box = event.target;
+    if (box && box.getAttribute && box.getAttribute('data-rx-rows')) sight(box);
+  }, true);
   // live fields are checked while the visitor types, once they pause
   root.addEventListener('input', event => {
     const item = event.target;

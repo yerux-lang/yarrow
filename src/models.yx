@@ -1,6 +1,7 @@
 // Declarative data models on std.sql: a model names its table and columns once, and gives create, read, update and
 // delete without writing SQL. Names of tables and columns come from the program and are checked; every value goes in
 // as a bound parameter. Versioned migrations change the schema step by step and remember which ones ran.
+import std.text as strings
 import store
 import std.sql
 import std.fs
@@ -15,12 +16,14 @@ pub enum Kind {
 derive Clone for Kind
 
 /// One column of a model. `id` is added by the model: an integer the database assigns.
-pub struct Column { name: String, kind: Kind, required: Bool, unique: Bool, fallback: Option<sql.Value> }
+pub struct Column { name: String, kind: Kind, required: Bool, unique: Bool, fallback: Option<sql.Value>,
+  /// the name it had before, "" for none
+  before: String }
 
 derive Clone for Column
 
 fn column(name: view String, kind: Kind) -> Column {
-  return Column { name: name.clone(), kind: kind, required: false, unique: false, fallback: None }
+  return Column { name: name.clone(), kind: kind, required: false, unique: false, fallback: None, before: String.new() }
 }
 
 pub fn integer(name: view String) -> Column { return column(name, Kind.Integer) }
@@ -40,6 +43,14 @@ impl Column {
   fn unique(self) -> Column {
     var out = move self
     out.unique = true
+    return move out
+  }
+
+  /// The name this column had before: `pending` and `make_migration` then rename it, keeping what it holds,
+  /// instead of adding an empty one. It may stay after the database is up to date.
+  fn was(self, name: view String) -> Column {
+    var out = move self
+    out.before = name.clone()
     return move out
   }
 
@@ -150,24 +161,35 @@ impl Row {
 }
 
 /// A table: a name and its columns.
-pub struct Model { table: String, columns: List<Column> }
+pub struct Model { table: String, columns: List<Column>, before: String }
 
 derive Clone for Model
 
-pub fn model(table: view String) -> Model { return Model { table: table.clone(), columns: List<Column>.new() } }
+pub fn model(table: view String) -> Model { return Model { table: table.clone(), columns: List<Column>.new(), before: String.new() } }
 
 impl Model {
   fn add(mut self, col: Column) { self.columns.push(move col) }
 
   /// A row with no values yet.
+  /// The name this table had before, renamed by `pending` and `make_migration` as `Column.was` does.
+  fn was(mut self, table: view String) { self.before = table.clone() }
+
   fn row(view self) -> Row { return Row { id: 0, names: List<String>.new(), values: List<sql.Value>.new() } }
 
   /// Err when a name is not a plain lower case identifier, or two columns share a name.
   fn check(view self) -> Result<Bool, String> {
     if !valid_name(self.table) { return Err("the table name '{self.table}' must be lower case letters, digits and _") }
     if self.columns.len() == 0 { return Err("the model '{self.table}' has no columns") }
+    if !self.before.is_empty() && !valid_name(self.before) { return Err("the earlier table name '{self.before}' is not allowed") }
     for i in 0..self.columns.len() {
       let name = self.columns.at(i).name.clone()
+      let before = self.columns.at(i).before.clone()
+      if !before.is_empty() && (!valid_name(before) || before.eq("id") || self.position(before) >= 0) {
+        return Err("the column '{name}' cannot have been '{before}'")
+      }
+      for j in 0..i {
+        if !before.is_empty() && self.columns.at(j).before.eq(before) { return Err("two columns of '{self.table}' say they were '{before}'") }
+      }
       if !valid_name(name) || name.eq("id") { return Err("the column name '{name}' is not allowed") }
       for j in 0..i {
         if self.columns.at(j).name.eq(name) { return Err("the column '{name}' appears twice") }
@@ -193,6 +215,14 @@ impl Model {
     var out = String.from("id")
     for i in 0..self.columns.len() { out.push_str(", {self.columns.at(i).name}") }
     return move out
+  }
+
+  // whether `name`, a column of the database, is one that a `was` is about to rename
+  fn renamed_from(view self, db: view store.Db, table: view String, name: view String) -> Result<Bool, String> {
+    for i in 0..self.columns.len() {
+      if self.columns.at(i).before.eq(name) && !column_there(db, table, self.columns.at(i).name)? { return Ok(true) }
+    }
+    return Ok(false)
   }
 
   fn position(view self, name: view String) -> Int {
@@ -356,29 +386,164 @@ fn has(db: view store.Db, probe: view String, lacking: view String) -> Result<Bo
   }
 }
 
-/// The statements that would bring the database up to `list`: the tables that are missing and the columns that are
-/// missing in those there, in order; none when it has them all. Put them in a numbered `migration` of your own: this
-/// changes nothing. As with `add_column`, a new column comes nullable; a `unique` one gets an index. It does not see
-/// columns that changed type (`make_migration` does, against what its files record), or that the models no longer
-/// have (`dropped`).
-pub fn pending(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
+// whether the table, or a column of it, is there
+fn table_there(db: view store.Db, table: view String) -> Result<Bool, String> {
+  return has(db, "SELECT id FROM {table} LIMIT 0", "no such table")
+}
+
+fn column_there(db: view store.Db, table: view String, name: view String) -> Result<Bool, String> {
+  return has(db, "SELECT {name} FROM {table} LIMIT 0", "no such column")
+}
+
+// the name the table of `model` has in the database now: its own, the earlier one, or "" for neither
+fn table_now(db: view store.Db, model: view Model) -> Result<String, String> {
+  // `std.sql` has no list of tables or columns: each is asked for, with names that `check` accepted
+  if table_there(db, model.table)? { return Ok(model.table.clone()) }
+  if !model.before.is_empty() && table_there(db, model.before)? { return Ok(model.before.clone()) }
+  return Ok(String.new())
+}
+
+// the renames of tables and columns the models ask for and the database did not get yet
+fn renames(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
   var out = List<String>.new()
   for i in 0..list.len() {
     let model = list.at(i)
     model.check()?
-    // `std.sql` has no list of tables or columns: each is asked for, with names that `check` accepted
-    if !has(db, "SELECT id FROM {model.table} LIMIT 0", "no such table")? {
+    let now = table_now(db, model)?
+    if now.is_empty() { continue }
+    if !now.eq(model.table) { out.push("ALTER TABLE {now} RENAME TO {model.table}") }
+    for k in 0..model.columns.len() {
+      let col = model.columns.at(k)
+      if col.before.is_empty() || column_there(db, now, col.name)? || !column_there(db, now, col.before)? { continue }
+      out.push("ALTER TABLE {model.table} RENAME COLUMN {col.before} TO {col.name}")
+    }
+  }
+  return Ok(move out)
+}
+
+// the tables and columns that are missing altogether
+fn added(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
+  var out = List<String>.new()
+  for i in 0..list.len() {
+    let model = list.at(i)
+    model.check()?
+    let now = table_now(db, model)?
+    if now.is_empty() {
       out.push(model.create_sql())
       continue
     }
     for k in 0..model.columns.len() {
       let col = model.columns.at(k)
-      if has(db, "SELECT {col.name} FROM {model.table} LIMIT 0", "no such column")? { continue }
+      if column_there(db, now, col.name)? { continue }
+      if !col.before.is_empty() && column_there(db, now, col.before)? { continue }
       out.push("ALTER TABLE {model.table} ADD COLUMN {col.name} {type_name(col.kind)}")
       if col.unique { out.push("CREATE UNIQUE INDEX {model.table}_{col.name} ON {model.table} ({col.name})") }
     }
   }
   return Ok(move out)
+}
+
+/// The statements that would bring the database up to `list`: the renames that `was` asks for, then the tables
+/// and the columns that are missing; none when it has them all. Put them in a numbered `migration` of your own:
+/// this changes nothing. As with `add_column`, a new column comes nullable; a `unique` one gets an index. It does
+/// not see columns that changed type (`make_migration` does, against what its files record), or that the models
+/// no longer have (`dropped`).
+pub fn pending(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
+  var out = renames(db, list)?
+  let missing = added(db, list)?
+  for i in 0..missing.len() { out.push(missing.at(i).clone()) }
+  return Ok(move out)
+}
+
+// ---- the two steps of a migration that SQL here cannot say: `std.sql` converts no type
+
+const CONVERT: String = "YARROW CONVERT "
+const COPY: String = "YARROW COPY "
+
+// `value` as a column of type `kind` holds it; Err rather than lose any of it
+fn converted(value: sql.Value, kind: view String) -> Result<sql.Value, String> {
+  match value {
+    Null => { return Ok(sql.Value.Null) }
+    Int(n) => {
+      if kind.eq("INTEGER") { return Ok(sql.int(n)) }
+      if kind.eq("FLOAT") { return Ok(sql.float(n.to_float())) }
+      if kind.eq("TEXT") { return Ok(sql.text("{n}")) }
+      return Err("the number {n} cannot become {kind}")
+    }
+    Float(x) => {
+      if kind.eq("FLOAT") { return Ok(sql.float(x)) }
+      if kind.eq("TEXT") { return Ok(sql.text("{x}")) }
+      if kind.eq("INTEGER") && x == x.floor() && x < 9000000000000000.0 && x > -9000000000000000.0 {
+        return Ok(sql.int(x.floor_int()))
+      }
+      return Err("the number {x} cannot become {kind}")
+    }
+    Text(s) => {
+      if kind.eq("TEXT") { return Ok(sql.text(s)) }
+      if kind.eq("BLOB") { return Ok(sql.Value.Blob(s.clone())) }
+      var whole = 0
+      if kind.eq("INTEGER") && s.parse_int(whole) { return Ok(sql.int(whole)) }
+      if kind.eq("FLOAT") {
+        match strings.parse_float(s) {
+          Ok(x) => { if x.is_finite() { return Ok(sql.float(x)) } }
+          Err(_) => {}
+        }
+      }
+      return Err("the text '{s}' cannot become {kind}")
+    }
+    Blob(s) => {
+      if kind.eq("BLOB") { return Ok(sql.Value.Blob(s.clone())) }
+      return Err("bytes cannot become {kind}: write that migration by hand")
+    }
+  }
+}
+
+// one statement of a migration: SQL, or one of the two above
+fn step_run(conn: mut sql.Database, statement: view String) -> Result<Bool, String> {
+  if statement.starts_with(CONVERT) {
+    let parts = String.from(statement.slice(CONVERT.len(), statement.len())).split(" ")
+    if parts.len() != 4 { return Err("YARROW CONVERT takes a table, a column, the new column and its type") }
+    let table = String.from(parts.at(0))
+    let from = String.from(parts.at(1))
+    let to = String.from(parts.at(2))
+    let kind = String.from(parts.at(3))
+    if !valid_name(table) || !valid_name(from) || !valid_name(to) { return Err("a name in YARROW CONVERT is not allowed") }
+    let rows = store.ask(conn, "SELECT id, {from} FROM {table}", sql.args())?
+    for r in 0..rows.len() {
+      var a = sql.args()
+      a.add(converted(rows.value(r, 1), kind)?)
+      a.add(sql.int(rows.get_int(r, 0)))
+      let changed = store.run(conn, "UPDATE {table} SET {to} = ? WHERE id = ?", a)?
+    }
+    return Ok(true)
+  }
+  if statement.starts_with(COPY) {
+    let parts = String.from(statement.slice(COPY.len(), statement.len())).split(" ")
+    if parts.len() < 3 { return Err("YARROW COPY takes two tables and columns as name:TYPE:earlier") }
+    let from = String.from(parts.at(0))
+    let to = String.from(parts.at(1))
+    if !valid_name(from) || !valid_name(to) { return Err("a table name in YARROW COPY is not allowed") }
+    var names = String.from("id")
+    var marks = String.from("?")
+    var kinds = List<String>.new()
+    for i in 2..parts.len() {
+      let part = String.from(parts.at(i)).split(":")
+      if part.len() != 2 || !valid_name(String.from(part.at(0))) { return Err("YARROW COPY takes columns as name:TYPE") }
+      names.push_str(", {part.at(0)}")
+      marks.push_str(", ?")
+      kinds.push(String.from(part.at(1)))
+    }
+    let rows = store.ask(conn, "SELECT {names} FROM {from}", sql.args())?
+    for r in 0..rows.len() {
+      var a = sql.args()
+      a.add(sql.int(rows.get_int(r, 0)))
+      for k in 0..kinds.len() { a.add(converted(rows.value(r, k + 1), kinds.at(k))?) }
+      let changed = store.run(conn, "INSERT INTO {to} ({names}) VALUES ({marks})", a)?
+    }
+    return Ok(true)
+  }
+  let changed = store.run(conn, statement, sql.args())?
+  return Ok(true)
 }
 
 /// The highest migration that was applied; 0 for none.
@@ -410,7 +575,7 @@ pub fn migrate(db: view store.Db, list: view List<Migration>) -> Result<Int, Str
     let step = list.at(i).clone()
     let done = db.atomically(|conn| {
       for j in 0..step.steps.len() {
-        let changed = store.run(conn, step.steps.at(j), sql.args())?
+        let ran_one = step_run(conn, step.steps.at(j))?
       }
       var a = sql.args()
       a.add(sql.int(step.version))
@@ -483,7 +648,7 @@ pub fn from_folder(folder: view String) -> Result<List<Migration>, String> {
 }
 
 /// Writes the next migration of `folder`, named `name` (lower case letters, digits and `_`), with what `pending`
-/// finds; the path of the file, or "" when the database lacks nothing. Err while there are migrations that did not
+/// finds and the columns whose type changed; the path of the file, or "" when the database lacks nothing. Err while there are migrations that did not
 /// run, as it would write them again.
 pub fn make_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String) -> Result<String, String> {
   return write_migration(db, list, folder, name, false)
@@ -493,9 +658,11 @@ fn write_migration(db: view store.Db, list: view List<Model>, folder: view Strin
   if !file_name(name) { return Err("a migration name is lower case letters, digits and _") }
   let known = from_folder(folder)?
   if current_version(db)? < known.len() { return Err("run `db migrate` first: there are migrations that did not run") }
-  var steps = retyped(folder, list)?
-  let added = pending(db, list)?
-  for i in 0..added.len() { steps.push(added.at(i).clone()) }
+  var steps = renames(db, list)?
+  let changed = retyped(db, folder, list, drops)?
+  for i in 0..changed.len() { steps.push(changed.at(i).clone()) }
+  let missing = added(db, list)?
+  for i in 0..missing.len() { steps.push(missing.at(i).clone()) }
   if drops {
     let gone = dropped(db, list)?
     for i in 0..gone.len() { steps.push(gone.at(i).clone()) }
@@ -556,31 +723,74 @@ fn recorded(folder: view String) -> Result<List<String>, String> {
   return Ok(move out)
 }
 
-// the statements for the columns whose type changed since the files were written: only a whole number turns into a
-// real one by itself, any other change is Err, to be written by hand
-fn retyped(folder: view String, list: view List<Model>) -> Result<List<String>, String> {
+// the type the files gave `table.name`, "" when they say nothing
+fn was_typed(before: view List<String>, table: view String, name: view String) -> String {
+  let prefix = "{table}.{name} "
+  for j in 0..before.len() {
+    if before.at(j).starts_with(prefix) { return String.from(before.at(j).slice(prefix.len(), before.at(j).len())) }
+  }
+  return String.new()
+}
+
+// the statements for the columns whose type changed since the files were written. A column is converted in the
+// program, row by row, and the migration fails as a whole when a value does not fit. A `unique` column cannot be
+// dropped, so its table is made anew and its rows copied; indexes you added to it by hand are not made again.
+fn retyped(db: view store.Db, folder: view String, list: view List<Model>, drops: Bool) -> Result<List<String>, String> {
   let before = recorded(folder)?
   var out = List<String>.new()
   for i in 0..list.len() {
     let model = list.at(i)
+    let now_name = table_now(db, model)?
+    if now_name.is_empty() { continue }
+    var rebuild = false
+    var changes = List<Int>.new()
+    var sources = List<String>.new()
     for k in 0..model.columns.len() {
       let col = model.columns.at(k)
-      let name = "{model.table}.{col.name} "
-      for j in 0..before.len() {
-        if !before.at(j).starts_with(name) { continue }
-        let was = String.from(before.at(j).slice(name.len(), before.at(j).len()))
-        let now = type_name(col.kind)
-        if was.eq(now) { continue }
-        if !was.eq("INTEGER") || !now.eq("FLOAT") {
-          return Err("{model.table}.{col.name} was {was} and is {now}: write that migration by hand")
-        }
-        if col.unique { return Err("{model.table}.{col.name} is unique: write its change of type by hand") }
-        out.push("ALTER TABLE {model.table} ADD COLUMN {col.name}_new {now}")
-        out.push("UPDATE {model.table} SET {col.name}_new = {col.name}")
+      var source = col.name.clone()
+      var was = was_typed(before, model.table, col.name)
+      if was.is_empty() { was = was_typed(before, now_name, col.name) }
+      if was.is_empty() && !col.before.is_empty() {
+        was = was_typed(before, model.table, col.before)
+        if was.is_empty() { was = was_typed(before, now_name, col.before) }
+      }
+      if !column_there(db, now_name, col.name)? {
+        source = if !col.before.is_empty() && column_there(db, now_name, col.before)? { col.before.clone() } else { String.new() }
+      }
+      sources.push(source.clone())
+      if was.is_empty() || source.is_empty() || was.eq(type_name(col.kind)) { continue }
+      changes.push(k)
+      if col.unique { rebuild = true }
+    }
+    if !rebuild {
+      for j in 0..changes.len() {
+        let col = model.columns.at(changes.at(j))
+        let kind = type_name(col.kind)
+        out.push("ALTER TABLE {model.table} ADD COLUMN {col.name}_new {kind}")
+        out.push("YARROW CONVERT {model.table} {col.name} {col.name}_new {kind}")
         out.push("ALTER TABLE {model.table} DROP COLUMN {col.name}")
         out.push("ALTER TABLE {model.table} RENAME COLUMN {col.name}_new TO {col.name}")
       }
+      continue
     }
+    // what the copy would leave behind is only left when asked to drop
+    let held = db.query("SELECT * FROM {now_name} LIMIT 0", sql.args())?
+    for k in 0..held.columns.len() {
+      let name = held.columns.at(k).clone()
+      if name.eq("id") || sources.contains(name) || drops { continue }
+      return Err("{model.table} has to be made anew and its column {name} is in no model: use --drops to lose it")
+    }
+    var fresh = model.create_sql().replace("CREATE TABLE IF NOT EXISTS {model.table} (", "CREATE TABLE {model.table}_rebuild (")
+    out.push(move fresh)
+    var copy = "YARROW COPY {model.table} {model.table}_rebuild"
+    for k in 0..model.columns.len() {
+      if sources.at(k).is_empty() { continue }
+      // by the time it runs the columns have their new names
+      copy.push_str(" {model.columns.at(k).name}:{type_name(model.columns.at(k).kind)}")
+    }
+    out.push(move copy)
+    out.push("DROP TABLE {model.table}")
+    out.push("ALTER TABLE {model.table}_rebuild RENAME TO {model.table}")
   }
   return Ok(move out)
 }
@@ -592,11 +802,12 @@ pub fn dropped(db: view store.Db, list: view List<Model>) -> Result<List<String>
   for i in 0..list.len() {
     let model = list.at(i)
     model.check()?
-    if !has(db, "SELECT id FROM {model.table} LIMIT 0", "no such table")? { continue }
-    let rows = db.query("SELECT * FROM {model.table} LIMIT 0", sql.args())?
+    let now = table_now(db, model)?
+    if now.is_empty() { continue }
+    let rows = db.query("SELECT * FROM {now} LIMIT 0", sql.args())?
     for k in 0..rows.columns.len() {
       let name = rows.columns.at(k).clone()
-      if name.eq("id") || model.position(name) >= 0 { continue }
+      if name.eq("id") || model.position(name) >= 0 || model.renamed_from(db, now, name)? { continue }
       if !valid_name(name) { return Err("{model.table} has a column this cannot name: drop it by hand") }
       out.push("ALTER TABLE {model.table} DROP COLUMN {name}")
     }

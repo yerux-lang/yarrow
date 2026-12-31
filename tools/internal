@@ -7,3 +7,6 @@
 ^devserver: 
 : Panel\.fn (form|saved|table)\(
 : Sessions\.fn ask\(
+: Node\.fn rows_window\(
+: Sheet\.fn line\(
+: Model\.fn renamed_from\(

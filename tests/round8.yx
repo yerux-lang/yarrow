@@ -1,0 +1,165 @@
+// The sheet, the icons, events the server asks for, shared values and plugins.
+import testing
+import ui
+import widgets
+import yarrow
+import common
+import std.http.server
+
+struct State { step: Int, total: common.Common<Int> }
+
+derive Clone for State
+
+const KEY: Text = "a key of at least thirty-two bytes, kept secret"
+
+fn home(state: view State) -> ui.Node {
+  let seen = state.total.read(|n| n + 0)
+  return ui.paragraph("step {state.step} total {seen}")
+}
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    self.step = self.step + 1
+    return Ok(true)
+  }
+
+  fn committed(view self, page: view String, event: view yarrow.Event) {
+    self.total.write(|n| {
+      n = n + 1
+      return 0
+    })
+  }
+
+  fn effects(view self, page: view String, event: view yarrow.Event) -> List<yarrow.Effect> {
+    var out = List<yarrow.Effect>.new()
+    if event.action.eq("first") { out.push(yarrow.Effect.Run(String.from("second"))) }
+    return move out
+  }
+}
+
+struct Stamp { tag: String, css: String }
+
+impl yarrow.Plugin for Stamp {
+  fn name(view self) -> String { return self.tag.clone() }
+
+  fn install(view self, parts: mut yarrow.Extension) -> Result<Bool, String> {
+    parts.meta("generator", self.tag)
+    parts.styles(self.css)
+    parts.script("/assets/{self.tag}.js")
+    parts.api("GET", "/{self.tag}/ping", |req, params| server.text(200, "pong"))
+    parts.after(|req, answer| server.add_header(answer, "X-Stamp", "1"))
+    return Ok(true)
+  }
+}
+
+fn site(total: view common.Common<Int>) -> yarrow.App<State> {
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", |state| home(state))
+  var app = yarrow.app_from(move routes, State { step: 0, total: total.clone() }, KEY).unwrap()
+  app.follow(total)
+  return move app
+}
+
+test "a plugin brings all it has or nothing" {
+  let total = common.common(0)
+  var app = site(total)
+  assert(app.plug(Stamp { tag: String.from("stamp"), css: String.from(".x{{}}") }).is_ok())
+  assert(app.plug(Stamp { tag: String.from("stamp"), css: String.new() }).is_err())
+  // the script is added and then the styles are refused: neither stays
+  assert(app.plug(Stamp { tag: String.from("bad"), css: String.from("</style>") }).is_err())
+  assert(app.plugins().len() == 1)
+  let client = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(client, visitor, "/")
+  assert(page.body.contains("<meta name=\"generator\" content=\"stamp\">"))
+  assert(page.body.contains("/assets/stamp.js") && !page.body.contains("/assets/bad.js"))
+  assert(page.body.contains(".x{{}}"))
+  assert(testing.header(page, "X-Stamp").eq("1"))
+  assert(testing.open(client, visitor, "/stamp/ping").body.eq("pong"))
+  assert(testing.open(client, visitor, "/bad/ping").status == 404)
+}
+
+test "an event asks for the next and a shared value is one for all" {
+  let total = common.common(0)
+  let client = server.test_client(site(total))
+  var one = testing.browser()
+  var two = testing.browser()
+  let first = testing.open(client, one, "/")
+  let other = testing.open(client, two, "/")
+  let answer = testing.send(client, one, "/", "click", "first", "")
+  assert(answer.status == 200)
+  assert(testing.header(answer, "X-Yarrow-Do").eq("run=second"))
+  let next = testing.send(client, one, "/", "click", "second", "")
+  assert(next.body.contains("step 2 total 2"))
+  assert(testing.header(next, "X-Yarrow-Do").is_empty())
+  assert(testing.open(client, two, "/").body.contains("step 0 total 2"))
+  assert(total.read(|n| n + 0) == 2)
+  assert(total.beat().get().load() == 2)
+}
+
+fn row(a: view String, b: view String, c: view String, d: view String, e: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(a.clone())
+  out.push(b.clone())
+  out.push(c.clone())
+  out.push(d.clone())
+  out.push(e.clone())
+  return move out
+}
+
+test "a sheet edits by kind, picks rows and draws a window" {
+  var colors = List<String>.new()
+  colors.push(String.from("red"))
+  colors.push(String.from("blue"))
+  var sheet = widgets.sheet("p", row("id", "count", "price", "live", "color"))
+  assert(sheet.column(1, widgets.Cell.Integer))
+  assert(sheet.column(2, widgets.Cell.Number))
+  assert(sheet.column(3, widgets.Cell.Toggle))
+  assert(sheet.column(4, widgets.Cell.Choice(colors.clone())))
+  assert(!sheet.column(0, widgets.Cell.Fixed) && !sheet.column(5, widgets.Cell.Fixed))
+  var picked = List<String>.new()
+  picked.push(String.from("7"))
+  sheet.select(picked)
+  sheet.window(100, 1000, 300)
+  var rows = List<List<String>>.new()
+  rows.push(row("7", "1", "2.5", "on", "blue"))
+  rows.push(row("8", "1", "2.5", "", "<pink>"))
+  let drawn = ui.render(sheet.draw(rows))
+  assert(drawn.contains("data-rx-rows=\"p:rows\"") && drawn.contains("data-rx-first=\"100\""))
+  assert(drawn.contains("height:3600px") && drawn.contains("height:32328px"))
+  assert(drawn.contains("type=\"number\" step=\"any\""))
+  assert(drawn.contains("name=\"p:pick:7\" aria-label=\"Select 7\" checked=\"checked\""))
+  assert(drawn.contains("<option value=\"blue\" selected=\"selected\">blue</option>"))
+  assert(drawn.contains("&lt;pink&gt;") && !drawn.contains("<pink>"))
+
+  assert(widgets.accepts(widgets.Cell.Integer, "-4") && !widgets.accepts(widgets.Cell.Integer, "4.5"))
+  assert(widgets.accepts(widgets.Cell.Number, "4.5") && !widgets.accepts(widgets.Cell.Number, "nan"))
+  assert(!widgets.accepts(widgets.Cell.Choice(colors.clone()), "green") && !widgets.accepts(widgets.Cell.Fixed, "x"))
+  let e1 = widgets.sheet_event("p", "p:pick:a:b", "on")
+  match e1 {
+    Some(Pick(key, on)) => { assert(key.eq("a:b") && on) }
+    _ => { assert(false) }
+  }
+  let e2 = widgets.sheet_event("p", "p:rows", "42")
+  match e2 {
+    Some(Scroll(at)) => { assert(at == 42) }
+    _ => { assert(false) }
+  }
+  let e3 = widgets.sheet_event("p", "p:2:8", "3")
+  match e3 {
+    Some(Edit(column, key, value)) => { assert(column == 2 && key.eq("8") && value.eq("3")) }
+    _ => { assert(false) }
+  }
+  assert(widgets.sheet_event("p", "p:rows", "-1").is_none())
+  assert(widgets.sheet_event("p", "q:all", "on").is_none())
+}
+
+test "every icon has a drawing" {
+  let names = widgets.icon_names()
+  assert(names.len() >= 100)
+  for i in 0..names.len() {
+    assert(ui.render(widgets.icon(names.at(i), "")).contains("<path d=\"M"))
+    for j in 0..i { assert(!names.at(j).eq(names.at(i))) }
+  }
+  assert(!ui.render(widgets.icon("nothing", "")).contains("<path"))
+}

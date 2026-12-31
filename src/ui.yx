@@ -86,7 +86,7 @@ pub fn select(name: view String, choices: view List<String>, selected: view Stri
   return move out
 }
 
-const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea th thead tr ul svg g rect line polyline circle text title polygon path video audio source dl time "
+const TAGS: String = " a article aside blockquote br button code dd details div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 header hr img input kbd label legend li main mark nav ol p pre progress section small span strong summary table tbody td textarea select option th thead tr ul svg g rect line polyline circle text title polygon path video audio source dl time "
 
 /// Any element of a fixed list of HTML tags (no `script`, `style`, `iframe` or `form`), with `value` as its text.
 /// A tag outside the list becomes a `div`. Set its attributes with `Node.set`.
@@ -116,6 +116,15 @@ impl Node {
   fn keyed(mut self, key: view String) { self.key = key.clone() }
 
   fn styled(mut self, settings: Props) { self.settings = move settings }
+
+  /// Marks the box of a windowed `widgets.sheet`: what its page script reads to ask for the rows in sight.
+  fn rows_window(mut self, action: view String, height: Int, first: Int, count: Int, total: Int) {
+    self.attributes.push((String.from("data-rx-rows"), action.clone()))
+    self.attributes.push((String.from("data-rx-row"), "{height}"))
+    self.attributes.push((String.from("data-rx-first"), "{first}"))
+    self.attributes.push((String.from("data-rx-count"), "{count}"))
+    self.attributes.push((String.from("data-rx-total"), "{total}"))
+  }
 
   /// An attribute of an `element` (other nodes take only `role` and `aria-*`). Event handlers, `style`, `data-rx-*` and addresses that are neither a local
   /// path nor `https://` are ignored.
