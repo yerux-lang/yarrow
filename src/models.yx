@@ -359,7 +359,8 @@ fn has(db: view store.Db, probe: view String, lacking: view String) -> Result<Bo
 /// The statements that would bring the database up to `list`: the tables that are missing and the columns that are
 /// missing in those there, in order; none when it has them all. Put them in a numbered `migration` of your own: this
 /// changes nothing. As with `add_column`, a new column comes nullable; a `unique` one gets an index. It does not see
-/// columns that changed type, or that the models no longer have.
+/// columns that changed type (`make_migration` does, against what its files record), or that the models no longer
+/// have (`dropped`).
 pub fn pending(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
   var out = List<String>.new()
   for i in 0..list.len() {
@@ -485,12 +486,24 @@ pub fn from_folder(folder: view String) -> Result<List<Migration>, String> {
 /// finds; the path of the file, or "" when the database lacks nothing. Err while there are migrations that did not
 /// run, as it would write them again.
 pub fn make_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String) -> Result<String, String> {
+  return write_migration(db, list, folder, name, false)
+}
+
+fn write_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String, drops: Bool) -> Result<String, String> {
   if !file_name(name) { return Err("a migration name is lower case letters, digits and _") }
   let known = from_folder(folder)?
   if current_version(db)? < known.len() { return Err("run `db migrate` first: there are migrations that did not run") }
-  let steps = pending(db, list)?
+  var steps = retyped(folder, list)?
+  let added = pending(db, list)?
+  for i in 0..added.len() { steps.push(added.at(i).clone()) }
+  if drops {
+    let gone = dropped(db, list)?
+    for i in 0..gone.len() { steps.push(gone.at(i).clone()) }
+  }
   if steps.len() == 0 { return Ok(String.new()) }
   var text = String.new()
+  let shape = shape_of(list)
+  for i in 0..shape.len() { text.push_str("{SHAPE}{shape.at(i)}\n") }
   for i in 0..steps.len() { text.push_str("{steps.at(i)};\n") }
   match fs.create_dir_all(folder) {
     Ok(_) => {}
@@ -503,11 +516,101 @@ pub fn make_migration(db: view store.Db, list: view List<Model>, folder: view St
   }
 }
 
+// one "table.column TYPE" for each column of the models
+fn shape_of(list: view List<Model>) -> List<String> {
+  var out = List<String>.new()
+  for i in 0..list.len() {
+    let model = list.at(i)
+    for k in 0..model.columns.len() { out.push("{model.table}.{model.columns.at(k).name} {type_name(model.columns.at(k).kind)}") }
+  }
+  return move out
+}
+
+const SHAPE: String = "-- column "
+
+// what the migration files say each column is, the last word winning
+fn recorded(folder: view String) -> Result<List<String>, String> {
+  var out = List<String>.new()
+  let known = from_folder(folder)?
+  for version in 1..known.len() + 1 {
+    let text = match fs.read_to_string("{folder}/{file_number(version)}_{known.at(version - 1).name}.sql") {
+      Ok(value) => { move value }
+      Err(problem) => { return Err("cannot read {folder}: {problem.message}") }
+    }
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+      let line = String.from(lines.at(i).trim())
+      if !line.starts_with(SHAPE) { continue }
+      let entry = String.from(line.slice(SHAPE.len(), line.len()))
+      let space = entry.find(" ")
+      if space < 1 { continue }
+      let prefix = String.from(entry.slice(0, space + 1))
+      var kept = List<String>.new()
+      for k in 0..out.len() {
+        if !out.at(k).starts_with(prefix) { kept.push(out.at(k).clone()) }
+      }
+      kept.push(move entry)
+      out = move kept
+    }
+  }
+  return Ok(move out)
+}
+
+// the statements for the columns whose type changed since the files were written: only a whole number turns into a
+// real one by itself, any other change is Err, to be written by hand
+fn retyped(folder: view String, list: view List<Model>) -> Result<List<String>, String> {
+  let before = recorded(folder)?
+  var out = List<String>.new()
+  for i in 0..list.len() {
+    let model = list.at(i)
+    for k in 0..model.columns.len() {
+      let col = model.columns.at(k)
+      let name = "{model.table}.{col.name} "
+      for j in 0..before.len() {
+        if !before.at(j).starts_with(name) { continue }
+        let was = String.from(before.at(j).slice(name.len(), before.at(j).len()))
+        let now = type_name(col.kind)
+        if was.eq(now) { continue }
+        if !was.eq("INTEGER") || !now.eq("FLOAT") {
+          return Err("{model.table}.{col.name} was {was} and is {now}: write that migration by hand")
+        }
+        if col.unique { return Err("{model.table}.{col.name} is unique: write its change of type by hand") }
+        out.push("ALTER TABLE {model.table} ADD COLUMN {col.name}_new {now}")
+        out.push("UPDATE {model.table} SET {col.name}_new = {col.name}")
+        out.push("ALTER TABLE {model.table} DROP COLUMN {col.name}")
+        out.push("ALTER TABLE {model.table} RENAME COLUMN {col.name}_new TO {col.name}")
+      }
+    }
+  }
+  return Ok(move out)
+}
+
+/// The statements that drop the columns the tables of `list` have and their models no longer do. Dropping loses
+/// what they held, and a renamed column looks like one dropped and one added: read them.
+pub fn dropped(db: view store.Db, list: view List<Model>) -> Result<List<String>, String> {
+  var out = List<String>.new()
+  for i in 0..list.len() {
+    let model = list.at(i)
+    model.check()?
+    if !has(db, "SELECT id FROM {model.table} LIMIT 0", "no such table")? { continue }
+    let rows = db.query("SELECT * FROM {model.table} LIMIT 0", sql.args())?
+    for k in 0..rows.columns.len() {
+      let name = rows.columns.at(k).clone()
+      if name.eq("id") || model.position(name) >= 0 { continue }
+      if !valid_name(name) { return Err("{model.table} has a column this cannot name: drop it by hand") }
+      out.push("ALTER TABLE {model.table} DROP COLUMN {name}")
+    }
+  }
+  return Ok(move out)
+}
+
 fn run_command(db: view store.Db, list: view List<Model>, folder: view String, args: view List<String>) -> Result<Bool, String> {
   let verb = if args.len() > 0 { args.at(0).clone() } else { String.new() }
-  if (verb.eq("init") || verb.eq("makemigrations")) && args.len() <= 2 {
-    let name = if args.len() == 2 { args.at(1).clone() } else if verb.eq("init") { String.from("initial") } else { String.from("change") }
-    let made = make_migration(db, list, folder, name)?
+  let drops = args.len() > 1 && args.at(args.len() - 1).eq("--drops")
+  let count = if drops { args.len() - 1 } else { args.len() }
+  if (verb.eq("init") || verb.eq("makemigrations")) && count <= 2 {
+    let name = if count == 2 { args.at(1).clone() } else if verb.eq("init") { String.from("initial") } else { String.from("change") }
+    let made = write_migration(db, list, folder, name, drops)?
     if made.is_empty() { print("nothing to write: the database has every table and column") } else { print("wrote {made}") }
     return Ok(true)
   }
@@ -522,6 +625,8 @@ fn run_command(db: view store.Db, list: view List<Model>, folder: view String, a
     print("database at version {current_version(db)?} of {known.len()}")
     let missing = pending(db, list)?
     for i in 0..missing.len() { print("lacks: {missing.at(i)}") }
+    let left = dropped(db, list)?
+    for i in 0..left.len() { print("left over (makemigrations --drops): {left.at(i)}") }
     return Ok(true)
   }
   return Ok(false)
@@ -534,7 +639,7 @@ pub fn command(db: view store.Db, list: view List<Model>, folder: view String, a
   match run_command(db, list, folder, args) {
     Ok(known) => {
       if known { return 0 }
-      print("usage: db init [NAME] | db makemigrations [NAME] | db migrate | db status")
+      print("usage: db init [NAME] | db makemigrations [NAME] [--drops] | db migrate | db status")
       return 2
     }
     Err(problem) => {

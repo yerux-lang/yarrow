@@ -5,3 +5,5 @@
 : Form\.fn problem\(
 : Form\.fn set\(
 ^devserver: 
+: Panel\.fn (form|saved|table)\(
+: Sessions\.fn ask\(

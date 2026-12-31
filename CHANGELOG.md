@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Fixed: the program `new` writes passed its own name to `yarrow.command`, so `serve`, `dev` and the other commands
+  only printed the usage.
+- `new DIRECTORY form` and `new DIRECTORY database`, besides the counter.
+- New module `yarrow.admin`: a panel to list, create, change and delete the rows of your models.
+- New module `yarrow.redisstore`: sessions in a Redis or Valkey server.
+- New module `yarrow.zones`: the time of a place by its name; `widgets.relative_time_in` in six languages.
+- `charts.bars` and `charts.areas`, with axes and a legend.
+- `Node.on_click` on any element, `stop_propagation` and `on_any_key`.
+- `State.session_vars`: entries of `sessionStorage`.
+- `App.configure` reads settings from a TOML file; `App.sitemap` serves and exports `/sitemap.xml`.
+- `db makemigrations` writes the change of a whole number column into a real one, and with `--drops` removes the
+  columns the models no longer have (`models.dropped`).
+
 ## 1.8.0
 
 - Browser events: `Node.hotkey`, `on_mount`, `on_unmount`, `every`, `on_paste`, `throttle`, `prevent_default`,

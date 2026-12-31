@@ -134,3 +134,23 @@ const event = (target, more = {}) => Object.assign({ target, button: 0, preventD
   assert.strictEqual(sent[sent.length - 1].body, '/ boom a.js:3');
   console.log('page: mount, timers, loading, pointer, shortcuts, paste, context menu, colours, error reports');
 })().catch(problem => { console.error(problem); process.exit(1); });
+
+// every key, and the storage of the tab
+{
+  const { anyKeyTarget, storedFields, keepStore } = require('../src/client.js');
+  const assert = require('assert');
+  const item = { getAttribute: () => 'key' };
+  const at = { closest: () => item };
+  assert.strictEqual(anyKeyTarget({ key: 'a', target: at }).key, 'a');
+  assert.strictEqual(anyKeyTarget({ key: 's', ctrlKey: true, target: at }).key, 'ctrl+s');
+  assert.strictEqual(anyKeyTarget({ key: 'Shift', target: at }), null);
+  assert.strictEqual(anyKeyTarget({ key: 'a', isComposing: true, target: at }), null);
+  const store = values => ({ getItem: k => (k in values ? values[k] : null), setItem: (k, v) => { values[k] = v; }, removeItem: k => { delete values[k]; }, values });
+  const local = store({ 'rx:theme': 'dark' });
+  const tab = store({ 'rx:draft': 'x' });
+  assert.deepStrictEqual(storedFields('theme ~draft', local, tab), [['theme', 'dark'], ['draft', 'x']]);
+  keepStore('~draft=&~step=2&theme=light', local, tab);
+  assert.deepStrictEqual(tab.values, { 'rx:step': '2' });
+  assert.deepStrictEqual(local.values, { 'rx:theme': 'light' });
+  console.log('page: every key and the storage of the tab');
+}

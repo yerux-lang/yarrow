@@ -1,0 +1,27 @@
+import redisstore
+import store
+import std.env
+
+fn main() {
+  let args = env.args()
+  var port = 0
+  assert(args.at(args.len() - 1).parse_int(port))
+  assert(redisstore.sessions("127.0.0.1", port, "wrong", 60).is_err())
+  let kept = redisstore.sessions("127.0.0.1", port, "secret-for-test", 60).unwrap()
+  var bag = store.bag()
+  bag.set("name", "María\r\n$5 *1")
+  var big = String.new()
+  for i in 0..30000 { big.push_str("0123456789") }
+  bag.set("big", big)
+  assert(kept.load("one").unwrap().is_none())
+  assert(kept.save("one", bag).unwrap())
+  let back = kept.load("one").unwrap().unwrap()
+  assert(back.get_or("name", "").eq("María\r\n$5 *1"))
+  assert(back.get_or("big", "").eq(big))
+  assert(kept.touch("one").unwrap())
+  assert(!kept.touch("two").unwrap())
+  assert(kept.delete("one").unwrap())
+  assert(!kept.delete("one").unwrap())
+  assert(kept.load("one").unwrap().is_none())
+  print("redis store: ok")
+}

@@ -16,6 +16,6 @@ jobs:
           sh "$RUNNER_TEMP/yerux-install.sh" --prefix "$RUNNER_TEMP/yerux"
           printf '%s\n' "$RUNNER_TEMP/yerux/bin" >> "$GITHUB_PATH"
       - name: Install the SQLite library for the optional session store
-        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-0 redis-server
       - name: Test the package and examples
         run: bash check.sh

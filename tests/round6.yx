@@ -1,0 +1,210 @@
+// Configuration, sitemap, zones, tab storage, the panel, the charts with axes and the migrations that change types
+// or drop columns.
+import yarrow
+import testing
+import scaffold
+import ui
+import widgets
+import charts
+import zones
+import admin
+import models
+import store
+import std.fs
+import std.sql
+import std.http.server
+
+struct State { panel: admin.Panel, tab: String }
+
+derive Clone for State
+
+impl yarrow.State for State {
+  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {
+    match yarrow.deliver("admin", self.panel, event) {
+      Some(done) => { return done }
+      None => { return Err("unknown action") }
+    }
+  }
+  fn session_vars(view self) -> List<(String, String)> {
+    var out = List<(String, String)>.new()
+    out.push((String.from("tab"), self.tab.clone()))
+    return move out
+  }
+  fn restore_local(mut self, page: view String, stored: view yarrow.Params) -> Result<Bool, String> {
+    self.tab = stored.get("tab")
+    return Ok(true)
+  }
+}
+
+fn home(state: view State) -> ui.Node { return yarrow.mount("admin", state.panel) }
+
+fn folder(name: view String) -> String {
+  let out = "/tmp/yarrow-test-{name}"
+  if fs.exists(out) { let gone = fs.remove_dir_all(out) }
+  assert(fs.create_dir_all(out).is_ok())
+  return out.clone()
+}
+
+fn products() -> models.Model {
+  var out = models.model("products")
+  out.add(models.text("name").required())
+  out.add(models.integer("price"))
+  return move out
+}
+
+fn event(action: view String, fields: view List<(String, String)>) -> yarrow.Event {
+  var all = List<(String, String)>.new()
+  for i in 0..fields.len() { all.push((fields.at(i).0.clone(), fields.at(i).1.clone())) }
+  return yarrow.Event { kind: String.from("click"), action: action.clone(), value: String.new(), fields: move all }
+}
+
+test "the panel lists, creates, changes and deletes rows" {
+  let dir = folder("admin")
+  let db = store.open("{dir}/a.db").unwrap()
+  var list = List<models.Model>.new()
+  list.push(products())
+  let made = db.execute(list.at(0).create_sql(), sql.args()).unwrap()
+  var panel = admin.panel(db, list)
+  var none = List<(String, String)>.new()
+  assert(panel.handle(event("new", none)).unwrap())
+  assert(ui.render(panel.render()).contains("name=\"f_price\""))
+  var fields = List<(String, String)>.new()
+  fields.push((String.from("f_name"), String.from("Lamp <b>")))
+  fields.push((String.from("f_price"), String.from("twelve")))
+  assert(panel.handle(event("save", fields)).unwrap())
+  assert(ui.render(panel.render()).contains("price is not a whole number"))
+  fields.set(1, (String.from("f_price"), String.from("12")))
+  assert(panel.handle(event("save", fields)).unwrap())
+  assert(ui.render(panel.render()).contains("Lamp &lt;b&gt;"))
+  assert(panel.handle(event("edit:1", none)).unwrap())
+  fields.set(1, (String.from("f_price"), String.from("15")))
+  assert(panel.handle(event("save", fields)).unwrap())
+  assert(list.at(0).get(db, 1).unwrap().unwrap().int("price") == 15)
+  assert(panel.handle(event("delete:1", none)).unwrap())
+  assert(list.at(0).count(db).unwrap() == 0)
+  assert(panel.handle(event("show:7", none)).is_err())
+  assert(panel.handle(event("drop", none)).is_err())
+}
+
+test "tab storage is named apart and restored" {
+  let dir = folder("tab")
+  let db = store.open("{dir}/a.db").unwrap()
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home).unwrap()
+  let start = State { panel: admin.panel(db, List<models.Model>.new()), tab: String.new() }
+  var app = yarrow.app_from(move routes, move start, "0123456789012345678901234567890123").unwrap()
+  assert(app.sitemap("https://shop.example"))
+  assert(!app.sitemap("ftp://x"))
+  let shown = server.test_client(move app)
+  var visitor = testing.browser()
+  let page = testing.open(shown, visitor, "/")
+  assert(page.body.contains("data-rx-store=\"~tab\""))
+  let map = testing.open(shown, visitor, "/sitemap.xml")
+  assert(map.body.contains("<loc>https://shop.example/</loc>"))
+  assert(testing.header(map, "Content-Type").starts_with("application/xml"))
+}
+
+test "a configuration file sets the application" {
+  let dir = folder("config")
+  assert(fs.write("{dir}/yarrow.toml", "[server]\nport = 8123\n[page]\nlanguage = \"es\"\ntheme = \"dark\"\n").is_ok())
+  var routes = yarrow.pages<State>()
+  let added = routes.add("/", "Home", home).unwrap()
+  let db = store.open("{dir}/a.db").unwrap()
+  var app = yarrow.app_from(move routes, State { panel: admin.panel(db, List<models.Model>.new()), tab: String.new() }, "0123456789012345678901234567890123").unwrap()
+  assert(app.configure("{dir}/yarrow.toml").unwrap())
+  assert(app.port == 8123)
+  assert(app.configure("{dir}/nothing.toml").is_err())
+  assert(fs.write("{dir}/bad.toml", "[page]\naccent = \"red\"\n").is_ok())
+  assert(app.configure("{dir}/bad.toml").is_err())
+  let shown = server.test_client(move app)
+  var visitor = testing.browser()
+  assert(testing.open(shown, visitor, "/").body.contains("<html lang=\"es\""))
+}
+
+test "zones give the difference of their place, summer included" {
+  if fs.exists("/usr/share/zoneinfo/Europe/Madrid") {
+    let madrid = zones.load("Europe/Madrid").unwrap()
+    // 15 January and 15 July of 2026, and of 2090, past the moments the file lists
+    assert(madrid.offset(1768478400) == 60)
+    assert(madrid.offset(1784116800) == 120)
+    assert(madrid.offset(3787776000) == 60)
+    assert(madrid.offset(3803500800) == 120)
+    assert(zones.load("America/Bogota").unwrap().offset(1768478400) == -300)
+    let sydney = zones.load("Australia/Sydney").unwrap()
+    assert(sydney.offset(3787776000) == 660)
+    assert(sydney.offset(3803500800) == 600)
+    assert(madrid.format(1768478400, "HH:mm").eq("13:00"))
+  }
+  assert(zones.load("../etc/passwd").is_err())
+  assert(zones.load("Nowhere/Nothing").is_err())
+  assert(zones.parse("TZif").is_err())
+}
+
+test "relative times in other languages" {
+  assert(widgets.relative_time_in(0, 180, "es-CO").eq("hace 3 minutos"))
+  assert(widgets.relative_time_in(7200, 0, "fr").eq("dans 2 heures"))
+  assert(widgets.relative_time_in(0, 90000, "de").eq("vor 1 Tag"))
+  assert(widgets.relative_time_in(0, 90000, "xx").eq("1 day ago"))
+  assert(widgets.relative_time_in(0, 1, "pt").eq("agora mesmo"))
+}
+
+test "bars and areas have axes, a legend and a note on each mark" {
+  var labels = List<String>.new()
+  labels.push(String.from("a"))
+  labels.push(String.from("b"))
+  var names = List<String>.new()
+  names.push(String.from("sales"))
+  var one = List<Int>.new()
+  one.push(3)
+  one.push(8)
+  var data = List<List<Int>>.new()
+  data.push(move one)
+  let drawn = ui.render(charts.bars("x", labels, names, data))
+  assert(drawn.contains("sales, b: 8") && drawn.contains("figcaption"))
+  assert(ui.render(charts.areas("x", labels, names, data)).contains("polygon"))
+}
+
+fn has(text: view String, part: view String) -> Bool { return text.contains(part) }
+
+test "a number turns real and a column left over is dropped when asked" {
+  let dir = folder("moves")
+  let db = store.open("{dir}/a.db").unwrap()
+  var first = List<models.Model>.new()
+  first.push(products())
+  assert(models.command(db, first, "{dir}/m", words("init")) == 0)
+  assert(models.command(db, first, "{dir}/m", words("migrate")) == 0)
+  var row = first.at(0).row()
+  row.set_text("name", "Lamp")
+  row.set_int("price", 12)
+  let id = first.at(0).insert(db, row).unwrap()
+  var next = models.model("products")
+  next.add(models.real("price"))
+  var second = List<models.Model>.new()
+  second.push(move next)
+  assert(models.command(db, second, "{dir}/m", words("makemigrations money --drops")) == 0)
+  let written = fs.read_to_string("{dir}/m/0002_money.sql").unwrap()
+  assert(has(written, "DROP COLUMN name") && has(written, "RENAME COLUMN price_new TO price"))
+  assert(models.command(db, second, "{dir}/m", words("migrate")) == 0)
+  assert(second.at(0).get(db, id).unwrap().unwrap().float("price") == 12.0)
+  assert(models.command(db, second, "{dir}/m", words("makemigrations")) == 0)
+  assert(!fs.exists("{dir}/m/0003_change.sql"))
+  assert(models.command(db, first, "{dir}/m", words("makemigrations back")) == 1)
+}
+
+fn words(line: view String) -> List<String> {
+  let parts = line.split(" ")
+  var out = List<String>.new()
+  for i in 0..parts.len() { out.push(String.from(parts.at(i))) }
+  return move out
+}
+
+test "every template drops the program name before the command line reads the arguments" {
+  let all = scaffold.templates()
+  for i in 0..all.len() {
+    let dir = folder("new-{all.at(i)}")
+    assert(scaffold.write_as(dir, all.at(i)).unwrap().len() == 2)
+    let written = fs.read_to_string("{dir}/src/main.yx").unwrap()
+    assert(written.contains("words.remove(0)") && written.contains("command(move site, words)"))
+  }
+  assert(scaffold.write_as(folder("new-none"), "nothing").is_err())
+}

@@ -893,6 +893,32 @@ pub fn relative_time(seconds: Int, now: Int) -> String {
   return if past { "{words} ago" } else { "in {words}" }
 }
 
+// "one unit|several units" of minute, hour, day, month and year, then how "ago", "in" and "just now" are said
+fn phrases(language: view String) -> String {
+  if language.eq("es") { return String.from("minuto|minutos;hora|horas;día|días;mes|meses;año|años;hace %;en %;ahora mismo") }
+  if language.eq("pt") { return String.from("minuto|minutos;hora|horas;dia|dias;mês|meses;ano|anos;há %;em %;agora mesmo") }
+  if language.eq("fr") { return String.from("minute|minutes;heure|heures;jour|jours;mois|mois;an|ans;il y a %;dans %;à l’instant") }
+  if language.eq("de") { return String.from("Minute|Minuten;Stunde|Stunden;Tag|Tagen;Monat|Monaten;Jahr|Jahren;vor %;in %;gerade eben") }
+  if language.eq("it") { return String.from("minuto|minuti;ora|ore;giorno|giorni;mese|mesi;anno|anni;% fa;tra %;proprio ora") }
+  return String.from("minute|minutes;hour|hours;day|days;month|months;year|years;% ago;in %;just now")
+}
+
+/// `relative_time` in the language of `language` ("es", "pt-BR", "fr", "de", "it"; English for any other).
+pub fn relative_time_in(seconds: Int, now: Int, language: view String) -> String {
+  let code = language.to_lower()
+  let dash = code.find("-")
+  let parts = phrases(if dash > 0 { String.from(code.slice(0, dash)) } else { code.clone() }).split(";")
+  let past = now >= seconds
+  let gap = if past { now - seconds } else { seconds - now }
+  if gap < 45 { return String.from(parts.at(7)) }
+  let unit = if gap < 3600 { 0 } else if gap < 86400 { 1 } else if gap < 2592000 { 2 } else if gap < 31536000 { 3 } else { 4 }
+  let count = if unit == 0 { (gap + 30) / 60 } else if unit == 1 { gap / 3600 } else if unit == 2 { gap / 86400 } else if unit == 3 { gap / 2592000 } else { gap / 31536000 }
+  let forms = String.from(parts.at(unit)).split("|")
+  let form = if count == 1 { 0 } else { 1 }
+  let words = "{count} {forms.at(form)}"
+  return String.from(parts.at(if past { 5 } else { 6 })).replace("%", words)
+}
+
 /// A `time` element with `words` shown and the exact moment for the machine and on hover.
 pub fn timestamp(seconds: Int, words: view String) -> ui.Node {
   var out = ui.element("time", words)

@@ -1,0 +1,222 @@
+// yarrow.admin: a panel over the models of an application: list, create, change and delete rows. It is a component:
+// keep an `admin.Panel` in the state, show it with `yarrow.mount("admin", self.panel)` on a page of its own, hand it
+// its events with `yarrow.deliver`, and GUARD THAT PAGE: whoever reaches it can change the database.
+import yarrow
+import ui
+import widgets
+import models
+import store
+import std.sql
+import std.json
+
+const PAGE_ROWS: Int = 20
+
+pub struct Panel { db: store.Db, list: List<models.Model>, chosen: Int, page: Int, editing: Int, open: Bool, problem: String }
+
+derive Clone for Panel
+
+/// A panel over the models of `list`, whose tables must exist (see `models.migrate`).
+pub fn panel(db: view store.Db, list: view List<models.Model>) -> Panel {
+  return Panel { db: db.clone(), list: list.clone(), chosen: 0, page: 0, editing: 0, open: false, problem: String.new() }
+}
+
+fn shown(value: view sql.Value) -> String {
+  match value {
+    Null => { return String.new() }
+    Int(n) => { return "{n}" }
+    Float(x) => { return "{x}" }
+    Text(s) => { return s.clone() }
+    Blob(s) => { return "({s.len()} bytes)" }
+  }
+}
+
+// the value of a column as the form sent it
+fn typed(kind: view models.Kind, sent: view String) -> Result<sql.Value, String> {
+  match kind {
+    Text => { return Ok(if sent.is_empty() { sql.null() } else { sql.text(sent) }) }
+    Integer => {
+      if sent.is_empty() { return Ok(sql.null()) }
+      var n = 0
+      if !sent.parse_int(n) { return Err("is not a whole number") }
+      return Ok(sql.int(n))
+    }
+    Real => {
+      if sent.is_empty() { return Ok(sql.null()) }
+      match json.parse(sent) {
+        Ok(value) => {
+          match value {
+            Int(n) => { return Ok(sql.float(n.to_float())) }
+            Float(x) => { return Ok(sql.float(x)) }
+            _ => { return Err("is not a number") }
+          }
+        }
+        Err(_) => { return Err("is not a number") }
+      }
+    }
+    Blob => { return Err("cannot be written here") }
+  }
+}
+
+fn is_blob(kind: view models.Kind) -> Bool {
+  match kind {
+    Blob => { return true }
+    _ => { return false }
+  }
+}
+
+fn button(label: view String, action: view String) -> ui.Node { return ui.button(label, action, "") }
+
+impl Panel {
+  fn table(view self) -> ui.Node {
+    let model = self.list.at(self.chosen)
+    let found = model.all(self.db, PAGE_ROWS + 1, self.page * PAGE_ROWS)
+    var head = ui.element("tr", "")
+    head.append(ui.element("th", "id"))
+    for c in 0..model.columns.len() { head.append(ui.element("th", model.columns.at(c).name)) }
+    head.append(ui.element("th", ""))
+    var top = ui.element("thead", "")
+    top.append(move head)
+    var body = ui.element("tbody", "")
+    var more = false
+    match found {
+      Ok(rows) => {
+        more = rows.len() > PAGE_ROWS
+        for r in 0..rows.len() {
+          if r >= PAGE_ROWS { break }
+          let row = rows.at(r)
+          var line = ui.element("tr", "")
+          line.keyed("{row.id}")
+          line.append(ui.element("td", "{row.id}"))
+          for c in 0..model.columns.len() { line.append(ui.element("td", shown(row.get(model.columns.at(c).name)))) }
+          var actions = ui.element("td", "")
+          actions.append(button("Edit", "edit:{row.id}"))
+          var remove = button("Delete", "delete:{row.id}")
+          remove.confirm("Delete row {row.id} of {model.table}?")
+          actions.append(move remove)
+          line.append(move actions)
+          body.append(move line)
+        }
+      }
+      Err(problem) => { body.append(ui.element("caption", problem)) }
+    }
+    var out = ui.stack()
+    var table = ui.element("table", "")
+    table.append(move top)
+    table.append(move body)
+    out.append(move table)
+    var pager = widgets.row()
+    if self.page > 0 { pager.append(button("Previous", "page:{self.page - 1}")) }
+    if more { pager.append(button("Next", "page:{self.page + 1}")) }
+    pager.append(button("New row", "new"))
+    out.append(move pager)
+    return move out
+  }
+
+  fn form(view self) -> ui.Node {
+    let model = self.list.at(self.chosen)
+    var row = model.row()
+    if self.editing > 0 {
+      match model.get(self.db, self.editing) {
+        Ok(found) => {
+          match found {
+            Some(there) => { row = there.clone() }
+            None => {}
+          }
+        }
+        Err(_) => {}
+      }
+    }
+    var out = ui.form("save")
+    out.append(ui.element("h2", if self.editing > 0 { "Row {self.editing}" } else { String.from("New row") }))
+    for c in 0..model.columns.len() {
+      let col = model.columns.at(c)
+      if is_blob(col.kind) { continue }
+      var label = ui.element("label", col.name)
+      var input = ui.input("f_{col.name}", shown(row.get(col.name)), "")
+      label.append(move input)
+      out.append(move label)
+    }
+    out.append(ui.button("Save", "", ""))
+    out.append(button("Cancel", "cancel"))
+    return move out
+  }
+
+  // the row the form describes, over what the stored one holds
+  fn saved(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    let model = self.list.at(self.chosen).clone()
+    var row = model.row()
+    if self.editing > 0 {
+      match model.get(self.db, self.editing)? {
+        Some(there) => { row = there.clone() }
+        None => { return Err("that row is gone") }
+      }
+    }
+    for c in 0..model.columns.len() {
+      let col = model.columns.at(c)
+      if is_blob(col.kind) { continue }
+      let sent = match event.field("f_{col.name}") { Some(value) => { move value } None => { continue } }
+      match typed(col.kind, sent) {
+        Ok(value) => { row.set(col.name, move value) }
+        Err(problem) => { return Err("{col.name} {problem}") }
+      }
+    }
+    if self.editing > 0 {
+      if !model.update(self.db, row)? { return Err("that row is gone") }
+    } else {
+      let id = model.insert(self.db, row)?
+    }
+    return Ok(true)
+  }
+}
+
+impl yarrow.Component for Panel {
+  fn render(view self) -> ui.Node {
+    var out = ui.stack()
+    if self.list.len() == 0 { return move out }
+    var tabs = widgets.row()
+    for i in 0..self.list.len() {
+      var tab = button(self.list.at(i).table, "show:{i}")
+      if i == self.chosen { tab.set("aria-current", "true") }
+      tabs.append(move tab)
+    }
+    out.append(move tabs)
+    if !self.problem.is_empty() { out.append(widgets.callout("danger", self.problem)) }
+    if self.open { out.append(self.form()) } else { out.append(self.table()) }
+    return move out
+  }
+
+  fn handle(mut self, event: view yarrow.Event) -> Result<Bool, String> {
+    let colon = event.action.find(":")
+    let verb = if colon < 0 { event.action.clone() } else { String.from(event.action.slice(0, colon)) }
+    var number = 0
+    if colon >= 0 && !String.from(event.action.slice(colon + 1, event.action.len())).parse_int(number) { return Err("unknown action") }
+    self.problem = String.new()
+    if verb.eq("show") {
+      if number < 0 || number >= self.list.len() { return Err("unknown table") }
+      self.chosen = number
+      self.page = 0
+      self.open = false
+    } else if verb.eq("page") {
+      if number < 0 || number > 1000000 { return Err("unknown page") }
+      self.page = number
+    } else if verb.eq("new") || verb.eq("edit") {
+      self.editing = number
+      self.open = true
+    } else if verb.eq("cancel") {
+      self.open = false
+    } else if verb.eq("delete") {
+      match self.list.at(self.chosen).delete(self.db, number) {
+        Ok(_) => {}
+        Err(problem) => { self.problem = move problem }
+      }
+    } else if verb.eq("save") {
+      match self.saved(event) {
+        Ok(_) => { self.open = false }
+        Err(problem) => { self.problem = move problem }
+      }
+    } else {
+      return Err("unknown action")
+    }
+    return Ok(true)
+  }
+}

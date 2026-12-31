@@ -1,0 +1,219 @@
+// yarrow.zones: the time of a place by its name ("America/Bogota", "Europe/Madrid"), read from the zone files of the
+// system (`/usr/share/zoneinfo`, TZif, RFC 8536), with the rule at the end of the file for later dates.
+import widgets
+import std.fs
+
+const FOLDER: String = "/usr/share/zoneinfo"
+
+/// What a zone file says: the moments the difference changes, the difference after each one in seconds, the one
+/// before the first, and the rule for after the last.
+pub struct Zone { moments: List<Int>, offsets: List<Int>, first: Int, rule: String }
+
+derive Clone for Zone
+
+fn named(name: view String) -> Bool {
+  if name.is_empty() || name.len() > 64 || name.starts_with("/") || name.contains("..") { return false }
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 47 || b == 95 || b == 45 || b == 43
+    if !plain { return false }
+  }
+  return true
+}
+
+fn number(data: view String, at: Int, size: Int) -> Int {
+  var out = data.byte(at)
+  // the first byte carries the sign
+  if out > 127 { out = out - 256 }
+  for i in 1..size { out = out * 256 + data.byte(at + i) }
+  return out
+}
+
+/// The zone called `name`; Err when the name is not one, the system has no such file or it is damaged. Read it once
+/// and keep it.
+pub fn load(name: view String) -> Result<Zone, String> {
+  if !named(name) { return Err("not the name of a time zone: {name}") }
+  // the file is binary, not text
+  let bytes = match fs.read_bytes("{FOLDER}/{name}") {
+    Ok(found) => { move found }
+    Err(_) => { return Err("no time zone called {name}") }
+  }
+  var data = String.new()
+  for i in 0..bytes.len() { data.push_byte(bytes.at(i).to_int()) }
+  return parse(data)
+}
+
+/// As `load`, from the bytes of a TZif file.
+pub fn parse(data: view String) -> Result<Zone, String> {
+  let damaged = String.from("the zone file is damaged")
+  var start = 0
+  var width = 4
+  // version 2 and later repeat the data with moments of eight bytes, which is the part to read
+  while true {
+    if data.len() < start + 44 || !data.slice(start, start + 4).eq("TZif") { return Err(damaged.clone()) }
+    var counts = List<Int>.new()
+    for i in 0..6 {
+      let count = number(data, start + 20 + i * 4, 4)
+      if count < 0 || count > 100000 { return Err(damaged.clone()) }
+      counts.push(count)
+    }
+    let moments = counts.at(3)
+    let types = counts.at(4)
+    let size = moments * (width + 1) + types * 6 + counts.at(5) + counts.at(2) * (width + 4) + counts.at(1) + counts.at(0)
+    if data.len() < start + 44 + size || types < 1 { return Err(damaged.clone()) }
+    if width == 4 && data.byte(start + 4) >= 50 {
+      start = start + 44 + size
+      width = 8
+      continue
+    }
+    let base = start + 44
+    let table = base + moments * (width + 1)
+    var out = Zone { moments: List<Int>.new(), offsets: List<Int>.new(), first: number(data, table, 4), rule: String.new() }
+    for i in 0..moments {
+      let kind = data.byte(base + moments * width + i)
+      if kind >= types { return Err(damaged.clone()) }
+      // the oldest moments are far before any date of a page
+      let moment = number(data, base + i * width, width)
+      out.moments.push(moment)
+      out.offsets.push(number(data, table + kind * 6, 4))
+    }
+    let end = base + size
+    if width == 8 && data.len() > end + 1 {
+      let footer = data.slice(end + 1, data.len())
+      let stop = footer.find("\n")
+      if stop > 0 { out.rule = String.from(footer.slice(0, stop)) }
+    }
+    return Ok(move out)
+  }
+  return Err(damaged.clone())
+}
+
+// ---- the rule at the end: "EST5EDT,M3.2.0,M11.1.0"
+
+struct Reader { text: String, at: Int }
+
+fn peek(r: view Reader) -> Int { return if r.at < r.text.len() { r.text.byte(r.at) } else { 0 } }
+
+fn skip_name(r: mut Reader) {
+  if peek(r) == 60 {
+    while r.at < r.text.len() && peek(r) != 62 { r.at = r.at + 1 }
+    r.at = r.at + 1
+    return
+  }
+  while (peek(r) >= 65 && peek(r) <= 90) || (peek(r) >= 97 && peek(r) <= 122) { r.at = r.at + 1 }
+}
+
+fn digits(r: mut Reader) -> Int {
+  var out = 0
+  while peek(r) >= 48 && peek(r) <= 57 && out < 100000 {
+    out = out * 10 + peek(r) - 48
+    r.at = r.at + 1
+  }
+  return out
+}
+
+// [+|-]hh[:mm[:ss]] in seconds
+fn clock(r: mut Reader) -> Int {
+  var sign = 1
+  if peek(r) == 45 { sign = -1 }
+  if peek(r) == 45 || peek(r) == 43 { r.at = r.at + 1 }
+  var out = digits(r) * 3600
+  if peek(r) == 58 {
+    r.at = r.at + 1
+    out = out + digits(r) * 60
+    if peek(r) == 58 {
+      r.at = r.at + 1
+      out = out + digits(r)
+    }
+  }
+  return sign * out
+}
+
+// days from 1970-01-01 of a date
+fn days(year: Int, month: Int, day: Int) -> Int {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = y / 400
+  let of_era = y - era * 400
+  let turned = if month > 2 { month - 3 } else { month + 9 }
+  let of_year = (153 * turned + 2) / 5 + day - 1
+  return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+// the moment (local, in seconds) of "Mm.w.d[/time]" in `year`; None for another form
+fn change(r: mut Reader, year: Int) -> Option<Int> {
+  if peek(r) != 77 { return None }
+  r.at = r.at + 1
+  let month = digits(r)
+  r.at = r.at + 1
+  let week = digits(r)
+  r.at = r.at + 1
+  let weekday = digits(r)
+  if month < 1 || month > 12 || week < 1 || week > 5 || weekday > 6 { return None }
+  var at = 7200
+  if peek(r) == 47 {
+    r.at = r.at + 1
+    at = clock(r)
+  }
+  let first = days(year, month, 1)
+  // 1970-01-01 was a Thursday
+  var day = first + (weekday - (first + 4) % 7 + 7) % 7 + (week - 1) * 7
+  let next = if month == 12 { days(year + 1, 1, 1) } else { days(year, month + 1, 1) }
+  if day >= next { day = day - 7 }
+  return Some(day * 86400 + at)
+}
+
+fn year_of(seconds: Int) -> Int {
+  let text = widgets.format_time(seconds, 0, "YYYY")
+  var year = 1970
+  let read = text.parse_int(year)
+  return year
+}
+
+// the difference the rule gives at `seconds`; None when it has no rule that is understood
+fn ruled(rule: view String, seconds: Int) -> Option<Int> {
+  var r = Reader { text: rule.clone(), at: 0 }
+  skip_name(r)
+  if r.at == 0 { return None }
+  // the rule counts west of Greenwich
+  let standard = 0 - clock(r)
+  if r.at >= r.text.len() { return Some(standard) }
+  skip_name(r)
+  var summer = standard + 3600
+  if peek(r) != 44 { summer = 0 - clock(r) }
+  if peek(r) != 44 { return None }
+  r.at = r.at + 1
+  let year = year_of(seconds + standard)
+  let begins = match change(r, year) { Some(value) => { value - standard } None => { return None } }
+  if peek(r) != 44 { return None }
+  r.at = r.at + 1
+  let ends = match change(r, year) { Some(value) => { value - summer } None => { return None } }
+  let inside = if begins < ends { seconds >= begins && seconds < ends } else { seconds >= begins || seconds < ends }
+  return Some(if inside { summer } else { standard })
+}
+
+impl Zone {
+  /// The difference with UTC at the moment `seconds` (since 1970), in minutes: -300 is UTC-5.
+  fn offset(view self, seconds: Int) -> Int {
+    let count = self.moments.len()
+    if count == 0 || seconds >= self.moments.at(count - 1) {
+      match ruled(self.rule, seconds) {
+        Some(found) => { return found / 60 }
+        None => {}
+      }
+      return if count == 0 { self.first / 60 } else { self.offsets.at(count - 1) / 60 }
+    }
+    if seconds < self.moments.at(0) { return self.first / 60 }
+    var low = 0
+    var high = count - 1
+    while low + 1 < high {
+      let middle = (low + high) / 2
+      if self.moments.at(middle) <= seconds { low = middle } else { high = middle }
+    }
+    return self.offsets.at(low) / 60
+  }
+
+  /// As `widgets.format_time`, in this zone.
+  fn format(view self, seconds: Int, pattern: view String) -> String {
+    return widgets.format_time(seconds, self.offset(seconds), pattern)
+  }
+}

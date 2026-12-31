@@ -113,6 +113,14 @@
     return item ? { item, action: item.getAttribute('data-rx-on-' + event.key.toLowerCase()) } : null;
   }
 
+  // The element that wants every key, its action and the key's name, or null.
+  function anyKeyTarget(event) {
+    if (event.isComposing || event.defaultPrevented || !event.target || !event.target.closest) return null;
+    if (['Control', 'Shift', 'Alt', 'Meta', 'Dead', 'Unidentified'].includes(event.key)) return null;
+    const item = event.target.closest('[data-rx-on-anykey]');
+    return item ? { item, action: item.getAttribute('data-rx-on-anykey'), key: keyName(event) } : null;
+  }
+
   // Where Tab goes inside an overlay: the first or last control wraps around. Returns the element to focus, or null.
   function trapTab(controls, active, backwards) {
     if (controls.length === 0) return null;
@@ -123,17 +131,24 @@
     return null;
   }
 
-  // The `localStorage` entries of `names` (the page's `data-rx-store`) that are there, as [name, value].
-  function storedFields(names, storage) {
-    return names.split(' ').filter(name => name !== '')
-      .map(name => [name, storage.getItem('rx:' + name)]).filter(pair => pair[1] !== null);
+  // The stored entries of `names` (the page's `data-rx-store`) that are there, as [name, value]. A name that starts
+  // with `~` is kept in `sessionStorage` (`tab`), the others in `localStorage`.
+  function storedFields(names, storage, tab) {
+    return names.split(' ').filter(name => name !== '').map(name => {
+      const short = name.replace(/^~/, '');
+      const place = name === short ? storage : tab;
+      return [short, place ? place.getItem('rx:' + short) : null];
+    }).filter(pair => pair[1] !== null);
   }
 
   // Writes what the server sent back (`X-Yarrow-Store`); an empty value removes the entry.
-  function keepStore(header, storage) {
+  function keepStore(header, storage, tab) {
     for (const [name, value] of new URLSearchParams(header)) {
-      if (value === '') storage.removeItem('rx:' + name);
-      else storage.setItem('rx:' + name, value);
+      const short = name.replace(/^~/, '');
+      const place = name === short ? storage : tab;
+      if (!place) continue;
+      if (value === '') place.removeItem('rx:' + short);
+      else place.setItem('rx:' + short, value);
     }
   }
 
@@ -276,7 +291,7 @@
   }
 
   if (typeof document === 'undefined') {
-    module.exports = { keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
+    module.exports = { anyKeyTarget, keyName, shortcutAllowed, throttled, pointerFields, lifecycle, notice, morph, localTarget, keyTarget, trapTab, storedFields, keepStore, commands, perform, mayAct, watchBuild };
     return;
   }
 
@@ -457,7 +472,7 @@
   function recall() {
     let kept = [];
     try {
-      kept = storedFields(root.getAttribute('data-rx-store') || '', window.localStorage);
+      kept = storedFields(root.getAttribute('data-rx-store') || '', window.localStorage, window.sessionStorage);
     } catch (_) {
       return;
     }
@@ -557,7 +572,7 @@
         const store = response.headers.get('X-Yarrow-Store');
         if (store) {
           // a browser that refuses to keep it still shows the answer
-          try { keepStore(store, window.localStorage); } catch (_) {}
+          try { keepStore(store, window.localStorage, window.sessionStorage); } catch (_) {}
         }
         if (from) return;
         const next = response.headers.get('X-Yarrow-Location');
@@ -633,8 +648,8 @@
       visit(href, true);
       return;
     }
-    const item = event.target.closest('[data-rx-click]');
-    if (!item) return;
+    const item = event.target.closest('[data-rx-click],[data-rx-stop]');
+    if (!item || !item.hasAttribute('data-rx-click')) return;
     if (!mayAct(item, busy, text => window.confirm(text))) { event.preventDefault(); return; }
     if (throttled(item, last, Date.now())) return;
     const extra = item.hasAttribute('data-rx-pointer') ? pointerFields(event, item.getBoundingClientRect()) : null;
@@ -681,6 +696,12 @@
     if (event.key === 'Escape') {
       if (overlay) send('click', overlay.dataset.rxEscape, '', null);
       return;
+    }
+    const any = anyKeyTarget(event);
+    if (any && !throttled(any.item, last, Date.now())) {
+      // after the key has done its work, so that the field holds what was typed
+      const at = event.target;
+      setTimeout(() => send('click', any.action, any.key, null, [['input', at.value === undefined ? '' : at.value]]), 0);
     }
     const hit = keyTarget(event);
     if (!hit) return;

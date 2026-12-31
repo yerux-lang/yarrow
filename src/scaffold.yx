@@ -56,13 +56,144 @@ fn program() -> String {
   out.push(String.from("  // set YARROW_KEY to a secret of at least 32 bytes before serving visitors"))
   out.push(String.from("  let key = env.get_or(\"YARROW_KEY\", \"only-for-development-change-this-key-now\")"))
   out.push(String.from("  let site = yarrow.app(move routes, start, key).unwrap()"))
-  out.push(String.from("  env.exit(yarrow.command(move site, env.args()))"))
+  out.push(String.from("  var words = env.args()"))
+  out.push(String.from("  let program = words.remove(0)  // the arguments without the name of the program"))
+  out.push(String.from("  env.exit(yarrow.command(move site, words))"))
   out.push(String.from("}}"))
   return lines(out)
 }
 
+fn source(of: view List<String>) -> String {
+  var out = String.new()
+  for i in 0..of.len() {
+    out.push_str(of.at(i).replace("'", "\""))
+    out.push_str("\n")
+  }
+  return move out
+}
+
+// what every template ends with
+fn served(state: view String) -> String {
+  var out = String.from("\nfn main() {{\n  var routes = yarrow.pages<State>()\n  let added = routes.add(\"/\", \"Home\", home)\n  // set YARROW_KEY to a secret of at least 32 bytes before serving visitors\n  let key = env.get_or(\"YARROW_KEY\", \"only-for-development-change-this-key-now\")\n")
+  out.push_str("  let site = yarrow.app_from(move routes, ")
+  out.push_str(state)
+  out.push_str(", key).unwrap()\n  var words = env.args()\n  let program = words.remove(0)  // the arguments without the name of the program\n  env.exit(yarrow.command(move site, words))\n}}\n")
+  return move out
+}
+
+// a form checked on the server
+fn form_program() -> String {
+  var out = List<String>.new()
+  out.push(String.from("import yarrow"))
+  out.push(String.from("import yarrow.ui"))
+  out.push(String.from("import yarrow.widgets"))
+  out.push(String.from("import std.env"))
+  out.push(String.from(""))
+  out.push(String.from("struct State {{ name: String, problem: String }}"))
+  out.push(String.from(""))
+  out.push(String.from("derive Clone for State"))
+  out.push(String.from(""))
+  out.push(String.from("impl yarrow.State for State {{"))
+  out.push(String.from("  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {{"))
+  out.push(String.from("    if !event.action.eq('greet') {{ return Err('unknown action') }}"))
+  out.push(String.from("    let sent = match event.field('name') {{ Some(value) => {{ String.from(value.trim()) }} None => {{ String.new() }} }}"))
+  out.push(String.from("    self.problem = if sent.is_empty() {{ String.from('Write your name') }} else {{ String.new() }}"))
+  out.push(String.from("    self.name = move sent"))
+  out.push(String.from("    return Ok(true)"))
+  out.push(String.from("  }}"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("fn home(state: view State) -> ui.Node {{"))
+  out.push(String.from("  var screen = ui.stack()"))
+  out.push(String.from("  if !state.problem.is_empty() {{ screen.append(widgets.callout('danger', state.problem)) }}"))
+  out.push(String.from("  if !state.name.is_empty() {{ screen.append(ui.paragraph('Hello, {{state.name}}')) }}"))
+  out.push(String.from("  var form = ui.form('greet')"))
+  out.push(String.from("  form.append(ui.input('name', state.name, ''))"))
+  out.push(String.from("  form.append(ui.button('Greet', '', ''))"))
+  out.push(String.from("  screen.append(move form)"))
+  out.push(String.from("  return move screen"))
+  out.push(String.from("}}"))
+  return source(out)
+}
+
+// rows kept in a database file
+fn database_program() -> String {
+  var out = List<String>.new()
+  out.push(String.from("import yarrow"))
+  out.push(String.from("import yarrow.ui"))
+  out.push(String.from("import yarrow.models"))
+  out.push(String.from("import yarrow.store"))
+  out.push(String.from("import std.env"))
+  out.push(String.from(""))
+  out.push(String.from("struct State {{ db: store.Db }}"))
+  out.push(String.from(""))
+  out.push(String.from("derive Clone for State"))
+  out.push(String.from(""))
+  out.push(String.from("fn notes() -> models.Model {{"))
+  out.push(String.from("  var out = models.model('notes')"))
+  out.push(String.from("  out.add(models.text('body').required())"))
+  out.push(String.from("  return move out"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("impl yarrow.State for State {{"))
+  out.push(String.from("  fn update(mut self, page: view String, event: view yarrow.Event) -> Result<Bool, String> {{"))
+  out.push(String.from("    if !event.action.eq('add') {{ return Err('unknown action') }}"))
+  out.push(String.from("    var row = notes().row()"))
+  out.push(String.from("    let body = event.field('body').unwrap_or(String.new())"))
+  out.push(String.from("    row.set_text('body', body)"))
+  out.push(String.from("    let id = notes().insert(self.db, row)?"))
+  out.push(String.from("    return Ok(true)"))
+  out.push(String.from("  }}"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("fn home(state: view State) -> ui.Node {{"))
+  out.push(String.from("  var screen = ui.stack()"))
+  out.push(String.from("  var form = ui.form('add')"))
+  out.push(String.from("  form.append(ui.input('body', '', ''))"))
+  out.push(String.from("  form.append(ui.button('Add note', '', ''))"))
+  out.push(String.from("  screen.append(move form)"))
+  out.push(String.from("  var list = ui.items()"))
+  out.push(String.from("  match notes().all(state.db, 100, 0) {{"))
+  out.push(String.from("    Ok(rows) => {{"))
+  out.push(String.from("      for i in 0..rows.len() {{"))
+  out.push(String.from("        var item = ui.item()"))
+  out.push(String.from("        item.append(ui.text(rows.at(i).text('body')))"))
+  out.push(String.from("        list.append(move item)"))
+  out.push(String.from("      }}"))
+  out.push(String.from("    }}"))
+  out.push(String.from("    Err(problem) => {{ screen.append(ui.paragraph(problem)) }}"))
+  out.push(String.from("  }}"))
+  out.push(String.from("  screen.append(move list)"))
+  out.push(String.from("  return move screen"))
+  out.push(String.from("}}"))
+  out.push(String.from(""))
+  out.push(String.from("fn opened() -> State {{"))
+  out.push(String.from("  let db = store.open('app.db').unwrap()"))
+  out.push(String.from("  var list = List<models.Migration>.new()"))
+  out.push(String.from("  list.push(models.create_table(1, notes()))"))
+  out.push(String.from("  let ran = models.migrate(db, list).unwrap()"))
+  out.push(String.from("  return State {{ db: move db }}"))
+  out.push(String.from("}}"))
+  return source(out)
+}
+
+/// The templates of `new`: "counter", "form" (checked on the server) and "database" (rows kept in a file).
+pub fn templates() -> List<String> {
+  var out = List<String>.new()
+  out.push(String.from("counter"))
+  out.push(String.from("form"))
+  out.push(String.from("database"))
+  return move out
+}
+
 /// Writes `yerux.toml` and `src/main.yx` under `directory`, which must not hold them; the files written.
 pub fn write(directory: view String) -> Result<List<String>, String> {
+  return write_as(directory, "counter")
+}
+
+/// As `write`, starting from the template called `template` (see `templates`).
+pub fn write_as(directory: view String, template: view String) -> Result<List<String>, String> {
+  if !templates().contains(template) { return Err("no template called {template}") }
   if directory.is_empty() { return Err("no directory") }
   var names = List<String>.new()
   names.push("{directory}/yerux.toml")
@@ -76,7 +207,13 @@ pub fn write(directory: view String) -> Result<List<String>, String> {
   }
   var contents = List<String>.new()
   contents.push(manifest())
-  contents.push(program())
+  if template.eq("form") {
+    contents.push("{form_program()}{served("State {{ name: String.new(), problem: String.new() }}")}")
+  } else if template.eq("database") {
+    contents.push("{database_program()}{served("opened()")}")
+  } else {
+    contents.push(program())
+  }
   for i in 0..names.len() {
     match fs.write(names.at(i), contents.at(i)) {
       Ok(_) => {}

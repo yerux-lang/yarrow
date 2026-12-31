@@ -138,6 +138,67 @@ pub fn series(label: view String, labels: view List<String>, names: view List<St
   return chart_with_legend(move out, names)
 }
 
+/// Bars of one or more series side by side over each label, with a value axis, a legend and the value of each bar
+/// on hover. Negative values count as 0.
+pub fn bars(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node {
+  var out = frame(label)
+  var top = 1
+  var count = 0
+  for s in 0..data.len() {
+    let most = highest(data.at(s))
+    if most > top { top = most }
+    if data.at(s).len() > count { count = data.at(s).len() }
+  }
+  grid(out, top)
+  let slot = if count > 0 { 280 / count } else { 280 }
+  let each = if data.len() > 0 && slot * 3 / 4 / data.len() > 0 { slot * 3 / 4 / data.len() } else { 1 }
+  for i in 0..count { out.append(words(34 + i * slot + slot / 2, 166, "middle", named(labels, i))) }
+  for s in 0..data.len() {
+    for i in 0..data.at(s).len() {
+      let tall = height_of(data.at(s).at(i), top)
+      let told = "{named(names, s)}, {named(labels, i)}: {data.at(s).at(i)}"
+      out.append(bar(34 + i * slot + slot / 8 + s * each, 150 - tall, each, tall, colour(s), told))
+    }
+  }
+  return chart_with_legend(move out, names)
+}
+
+/// As `series` with the space under each line filled.
+pub fn areas(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node {
+  var out = frame(label)
+  var top = 1
+  var count = 0
+  for s in 0..data.len() {
+    let most = highest(data.at(s))
+    if most > top { top = most }
+    if data.at(s).len() > count { count = data.at(s).len() }
+  }
+  grid(out, top)
+  let span = if count > 1 { count - 1 } else { 1 }
+  for i in 0..count { out.append(words(40 + i * 268 / span, 166, "middle", named(labels, i))) }
+  for s in 0..data.len() {
+    if data.at(s).len() == 0 { continue }
+    var points = String.new()
+    for i in 0..data.at(s).len() { points.push_str("{40 + i * 268 / span},{150 - height_of(data.at(s).at(i), top)} ") }
+    var fill = ui.element("polygon", "")
+    fill.set("points", "40,150 {points}{40 + (data.at(s).len() - 1) * 268 / span},150")
+    fill.set("fill", colour(s))
+    fill.set("fill-opacity", "0.2")
+    fill.set("stroke", "none")
+    out.append(move fill)
+    var path = ui.element("polyline", "")
+    path.set("points", String.from(points.trim()))
+    path.set("stroke", colour(s))
+    path.set("fill", "none")
+    out.append(move path)
+    for i in 0..data.at(s).len() {
+      let told = "{named(names, s)}, {named(labels, i)}: {data.at(s).at(i)}"
+      out.append(dot(40 + i * 268 / span, 150 - height_of(data.at(s).at(i), top), colour(s), told))
+    }
+  }
+  return chart_with_legend(move out, names)
+}
+
 /// Bars and, over them, a line with the same value axis.
 pub fn composed(label: view String, labels: view List<String>, bar_name: view String, bars: view List<Int>, line_name: view String, trend: view List<Int>) -> ui.Node {
   var out = frame(label)

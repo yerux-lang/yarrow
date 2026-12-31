@@ -1,3 +1,7 @@
+admin: fn panel(db: view store.Db, list: view List<models.Model>) -> Panel
+admin: struct Panel
+charts: fn areas(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node
+charts: fn bars(label: view String, labels: view List<String>, names: view List<String>, data: view List<List<Int>>) -> ui.Node
 charts: fn composed(label: view String, labels: view List<String>, bar_name: view String, bars: view List<Int>, line_name: view String, trend: view List<Int>) -> ui.Node
 charts: fn funnel(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
 charts: fn radar(label: view String, labels: view List<String>, values: view List<Int>) -> ui.Node
@@ -84,6 +88,7 @@ models: fn blob(name: view String) -> Column
 models: fn command(db: view store.Db, list: view List<Model>, folder: view String, args: view List<String>) -> Int
 models: fn create_table(version: Int, model: view Model) -> Migration
 models: fn current_version(db: view store.Db) -> Result<Int, String>
+models: fn dropped(db: view store.Db, list: view List<Model>) -> Result<List<String>, String>
 models: fn from_folder(folder: view String) -> Result<List<Migration>, String>
 models: fn integer(name: view String) -> Column
 models: fn make_migration(db: view store.Db, list: view List<Model>, folder: view String, name: view String) -> Result<String, String>
@@ -97,7 +102,15 @@ models: struct Column
 models: struct Migration
 models: struct Model
 models: struct Row
+redisstore: Sessions.fn delete(view self, sid: view String) -> Result<Bool, String>
+redisstore: Sessions.fn load(view self, sid: view String) -> Result<Option<store.Bag>, String>
+redisstore: Sessions.fn save(view self, sid: view String, data: view store.Bag) -> Result<Bool, String>
+redisstore: Sessions.fn touch(view self, sid: view String) -> Result<Bool, String>
+redisstore: fn sessions(host: view String, port: Int, password: view String, ttl_seconds: Int) -> Result<Sessions, String>
+redisstore: struct Sessions
+scaffold: fn templates() -> List<String>
 scaffold: fn write(directory: view String) -> Result<List<String>, String>
+scaffold: fn write_as(directory: view String, template: view String) -> Result<List<String>, String>
 sqlitestore: Db.fn advance_clock(view self, seconds: Int)
 sqlitestore: Db.fn atomically<T>(view self, work: view fn(mut sqlite.Database) -> Result<T, String>) -> Result<T, String>
 sqlitestore: Db.fn execute(view self, text: view String, args: view sqlite.Args) -> Result<Int, String>
@@ -176,8 +189,10 @@ ui: Node.fn hotkey(mut self, key: view String, action: view String)
 ui: Node.fn keyed(mut self, key: view String)
 ui: Node.fn live(mut self)
 ui: Node.fn loading(mut self)
+ui: Node.fn on_any_key(mut self, action: view String)
 ui: Node.fn on_blur(mut self, action: view String)
 ui: Node.fn on_change(mut self, action: view String)
+ui: Node.fn on_click(mut self, action: view String, value: view String)
 ui: Node.fn on_escape(mut self, action: view String)
 ui: Node.fn on_key(mut self, key: view String, action: view String)
 ui: Node.fn on_mount(mut self, action: view String)
@@ -187,6 +202,7 @@ ui: Node.fn once(mut self)
 ui: Node.fn pointer(mut self)
 ui: Node.fn prevent_default(mut self)
 ui: Node.fn set(mut self, name: view String, value: view String)
+ui: Node.fn stop_propagation(mut self)
 ui: Node.fn styled(mut self, settings: Props)
 ui: Node.fn throttle(mut self, milliseconds: Int)
 ui: enum Kind
@@ -256,6 +272,7 @@ widgets: fn quote(words: view String) -> ui.Node
 widgets: fn radio_card(name: view String, value: view String, title: view String, about: view String, checked: Bool, on_change: view String) -> ui.Node
 widgets: fn radio_group(name: view String, choices: view List<String>, selected: view String, on_change: view String) -> ui.Node
 widgets: fn relative_time(seconds: Int, now: Int) -> String
+widgets: fn relative_time_in(seconds: Int, now: Int, language: view String) -> String
 widgets: fn row() -> ui.Node
 widgets: fn scroll_area(height: Int, content: ui.Node) -> ui.Node
 widgets: fn section(title: view String) -> ui.Node
@@ -279,6 +296,7 @@ yarrow: App.fn allow_media(mut self)
 yarrow: App.fn api(mut self, method: view String, pattern: view String, handler: shared fn(view server.Request, view Params) -> server.Response) -> Result<Bool, String>
 yarrow: App.fn assets(mut self, prefix: view String, folder: view String) -> Result<Bool, String>
 yarrow: App.fn before(mut self, guard: shared fn(view server.Request) -> Option<server.Response>)
+yarrow: App.fn configure(mut self, path: view String) -> Result<Bool, String>
 yarrow: App.fn connection_message(mut self, text: view String)
 yarrow: App.fn every(mut self, milliseconds: Int, job: shared fn(view S, Hub)) -> Bool
 yarrow: App.fn favicon(mut self, path: view String) -> Bool
@@ -298,6 +316,7 @@ yarrow: App.fn on_start(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn on_stop(mut self, job: shared fn(view S, Hub))
 yarrow: App.fn require_secure_cookies(mut self)
 yarrow: App.fn script(mut self, path: view String) -> Bool
+yarrow: App.fn sitemap(mut self, origin: view String) -> Bool
 yarrow: App.fn stylesheet(mut self, path: view String) -> Bool
 yarrow: App.fn use_styles(mut self, css: view String) -> Bool
 yarrow: App.fn use_task_workers(mut self, count: Int)
@@ -343,6 +362,7 @@ yarrow: State.fn restore_cookies(mut self, jar: view Params) -> Result<Bool, Str
 yarrow: State.fn restore_local(mut self, page: view String, stored: view Params) -> Result<Bool, String>
 yarrow: State.fn resume_session(mut self, sid: view String) -> Result<Bool, String>
 yarrow: State.fn save_session(view self, sid: view String) -> Result<Bool, String>
+yarrow: State.fn session_vars(view self) -> List<(String, String)>
 yarrow: State.fn task(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn then(view self, page: view String, event: view Event) -> Option<String>
 yarrow: State.fn title(view self, page: view String) -> Option<String>
@@ -376,3 +396,8 @@ yarrow: struct Params
 yarrow: struct Upload
 yarrow: trait Component
 yarrow: trait State
+zones: Zone.fn format(view self, seconds: Int, pattern: view String) -> String
+zones: Zone.fn offset(view self, seconds: Int) -> Int
+zones: fn load(name: view String) -> Result<Zone, String>
+zones: fn parse(data: view String) -> Result<Zone, String>
+zones: struct Zone

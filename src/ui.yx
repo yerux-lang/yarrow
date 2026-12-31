@@ -135,6 +135,24 @@ impl Node {
     self.attributes.push(("data-rx-on-{key.to_lower()}", action.clone()))
   }
 
+  /// Every key pressed while this element, or one inside it, has the focus sends `action` as a click, with the key
+  /// as the event value ("a", "Enter", "ctrl+s") and what the focused control holds in the field `input`. The key
+  /// still does what it does in the browser. Modifiers alone and keys of an input method send nothing.
+  fn on_any_key(mut self, action: view String) { self.attributes.push((String.from("data-rx-on-anykey"), action.clone())) }
+
+  /// A click on this element, or inside it, sends `action` with `value`, as a button does: for a card or a row. A
+  /// button or another `on_click` inside sends its own instead. Buttons take theirs from `ui.button`. Give the
+  /// visitor a button too: an element like this cannot be reached with the keyboard.
+  fn on_click(mut self, action: view String, value: view String) {
+    if self.kind == Kind.Button || action.is_empty() { return }
+    self.attributes.push((String.from("data-rx-click"), action.clone()))
+    self.attributes.push((String.from("data-rx-value"), value.clone()))
+  }
+
+  /// Clicks inside this element stop here: they do not reach the `on_click` of one around it. Put it on a part of a
+  /// clickable card that has to do nothing, such as a field.
+  fn stop_propagation(mut self) { self.attributes.push((String.from("data-rx-stop"), String.from("1"))) }
+
   /// Leaving this input sends `action` as a click, with its value as the event value.
   fn on_blur(mut self, action: view String) { self.attributes.push((String.from("data-rx-on-blur"), action.clone())) }
 

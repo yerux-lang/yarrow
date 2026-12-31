@@ -1,0 +1,183 @@
+// yarrow.redisstore: the sessions of an application in a Redis (or Valkey) server, so that several processes share
+// them and they outlive any of them. The same `save`, `load`, `touch` and `delete` as `store.Sessions`. One
+// connection, opened when needed and again after it fails; plain TCP, so keep the server on a private network.
+import store
+import std.net
+import devserver
+
+const LARGEST: Int = 1048576
+
+// the open connection, none or one
+struct Link { open: List<net.TcpStream> }
+
+/// Cloning gives another handle to the same connection.
+pub struct Sessions { link: Shared<Locked<Link>>, host: String, port: Int, password: String, ttl: Int }
+
+derive Clone for Sessions
+
+/// Sessions of `ttl_seconds` in the server at `host` (a numeric address) and `port`, with `password` ("" when it
+/// asks for none). Err when it cannot be reached or refuses the password.
+pub fn sessions(host: view String, port: Int, password: view String, ttl_seconds: Int) -> Result<Sessions, String> {
+  if ttl_seconds < 1 { return Err("a session must last at least one second") }
+  let out = Sessions { link: Shared.new(Locked.new(Link { open: List<net.TcpStream>.new() })), host: host.clone(), port: port, password: password.clone(), ttl: ttl_seconds }
+  let pong = out.ask(words1("PING"))?
+  return Ok(move out)
+}
+
+fn words1(a: view String) -> List<String> {
+  var out = List<String>.new()
+  out.push(a.clone())
+  return move out
+}
+
+fn words2(a: view String, b: view String) -> List<String> {
+  var out = words1(a)
+  out.push(b.clone())
+  return move out
+}
+
+fn request(words: view List<String>) -> String {
+  var out = "*{words.len()}\r\n"
+  for i in 0..words.len() {
+    out.push_str("${words.at(i).len()}\r\n")
+    out.push_str(words.at(i))
+    out.push_str("\r\n")
+  }
+  return move out
+}
+
+fn line(stream: mut net.TcpStream) -> Result<String, String> {
+  match net.read_until(stream, "\r\n", 4096) {
+    Ok(text) => {
+      if !text.ends_with("\r\n") { return Err("redis: the connection was closed") }
+      return Ok(String.from(text.slice(0, text.len() - 2)))
+    }
+    Err(problem) => { return Err("redis: {problem.message}") }
+  }
+}
+
+fn exactly(stream: mut net.TcpStream, count: Int) -> Result<String, String> {
+  var out = String.new()
+  while out.len() < count {
+    let want = if count - out.len() > 65536 { 65536 } else { count - out.len() }
+    match net.read_exact(stream, want) {
+      Ok(part) => {
+        if part.is_empty() { return Err("redis: the connection was closed") }
+        out.push_str(part)
+      }
+      Err(problem) => { return Err("redis: {problem.message}") }
+    }
+  }
+  return Ok(move out)
+}
+
+// one answer: a text, or None for "there is none"
+fn answer(stream: mut net.TcpStream) -> Result<Option<String>, String> {
+  let head = line(stream)?
+  if head.is_empty() { return Err("redis: an empty answer") }
+  let kind = head.byte(0)
+  let rest = String.from(head.slice(1, head.len()))
+  if kind == 43 || kind == 58 { return Ok(Some(move rest)) }
+  if kind == 45 { return Err("redis: {rest}") }
+  if kind != 36 { return Err("redis: an answer of an unexpected kind") }
+  if rest.eq("-1") { return Ok(None) }
+  var size = 0
+  if !rest.parse_int(size) || size < 0 || size > LARGEST + 1024 { return Err("redis: an answer of an unexpected size") }
+  let body = exactly(stream, size + 2)?
+  return Ok(Some(String.from(body.slice(0, size))))
+}
+
+fn exchange(stream: mut net.TcpStream, words: view List<String>) -> Result<Option<String>, String> {
+  match net.write(stream, request(words)) {
+    Ok(_) => {}
+    Err(problem) => { return Err("redis: {problem.message}") }
+  }
+  return answer(stream)
+}
+
+fn dial(host: view String, port: Int, password: view String) -> Result<net.TcpStream, String> {
+  let address = match devserver.address(host, port) {
+    Ok(found) => { move found }
+    Err(_) => { return Err("redis: not a numeric address: {host}:{port}") }
+  }
+  var stream = match net.connect_timeout(address, 3000) {
+    Ok(opened) => { move opened }
+    Err(problem) => { return Err("redis: {problem.message}") }
+  }
+  match net.set_read_timeout(stream, 3000) {
+    Ok(_) => {}
+    Err(problem) => { return Err("redis: {problem.message}") }
+  }
+  if !password.is_empty() {
+    let allowed = exchange(stream, words2("AUTH", password))?
+  }
+  return Ok(move stream)
+}
+
+impl Sessions {
+  /// Send one command ("GET", "key") and give its answer. A connection that failed is opened again once.
+  fn ask(view self, words: view List<String>) -> Result<Option<String>, String> {
+    let host = self.host.clone()
+    let port = self.port
+    let password = self.password.clone()
+    let answered = self.link.get().with(|link| -> Result<Option<String>, String> {
+      var tries = 0
+      while true {
+        var stream = if link.open.len() > 0 { link.open.pop() } else { dial(host, port, password)? }
+        match exchange(stream, words) {
+          Ok(value) => {
+            link.open.push(move stream)
+            return Ok(move value)
+          }
+          Err(problem) => {
+            tries = tries + 1
+            // an answer of the server is not a broken connection
+            if problem.starts_with("redis: ERR") || tries > 1 { return Err(move problem) }
+          }
+        }
+      }
+      return Err("redis: unreachable")
+    })
+    return move answered
+  }
+
+  fn save(view self, sid: view String, data: view store.Bag) -> Result<Bool, String> {
+    check(sid)?
+    let text = data.encode()
+    if text.len() > LARGEST { return Err("the session holds more than 1 MiB") }
+    var words = words2("SET", "yarrow:{sid}")
+    words.push(move text)
+    words.push(String.from("EX"))
+    words.push("{self.ttl}")
+    let done = self.ask(words)?
+    return Ok(true)
+  }
+
+  /// The values of session `sid`; None when it does not exist or has expired.
+  fn load(view self, sid: view String) -> Result<Option<store.Bag>, String> {
+    check(sid)?
+    match self.ask(words2("GET", "yarrow:{sid}"))? {
+      Some(text) => { return Ok(Some(store.decode(text)?)) }
+      None => { return Ok(None) }
+    }
+  }
+
+  /// Push the expiry of session `sid` to now plus the lifetime. False when there is no live session.
+  fn touch(view self, sid: view String) -> Result<Bool, String> {
+    check(sid)?
+    var words = words2("EXPIRE", "yarrow:{sid}")
+    words.push("{self.ttl}")
+    return Ok(self.ask(words)?.unwrap_or(String.new()).eq("1"))
+  }
+
+  /// Forget session `sid`. False when there was none.
+  fn delete(view self, sid: view String) -> Result<Bool, String> {
+    check(sid)?
+    return Ok(self.ask(words2("DEL", "yarrow:{sid}"))?.unwrap_or(String.new()).eq("1"))
+  }
+}
+
+fn check(sid: view String) -> Result<Bool, String> {
+  if sid.len() == 0 || sid.len() > 128 { return Err("a session identifier has 1 to 128 bytes") }
+  return Ok(true)
+}

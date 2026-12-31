@@ -377,12 +377,37 @@ seed, with what it shares, and the `Hub` publishes to live pages. `widgets.spinn
 is the truth. Names are letters, digits and `_`, 16 of each kind, values up to 2048 bytes once percent-encoded, and
 an empty value removes the entry. The visitor can read and change them: check what comes back.
 
+`session_vars` does the same with `sessionStorage`, which the browser forgets when the tab is closed; `restore_local`
+receives both, so they take different names. The state is still one for all the tabs of a session.
+
+## Panel, settings, time and shared sessions
+
+```
+// in the state: panel: admin.Panel, made with admin.panel(db, models)
+screen.append(yarrow.mount("admin", state.panel))           // on a page you guard
+match yarrow.deliver("admin", self.panel, event) {          // in update
+  Some(done) => { return done }
+  None => {}
+}
+```
+
+- `app.configure("yarrow.toml")` reads `[server]` (`host`, `port`, `secure_cookies`, `websocket`), `[limits]`
+  (`sessions`, `streams`, `upload`, `live_ms`, `task_workers`, `task_steps`) and `[page]` (`language`, `favicon`,
+  `theme`, `accent`, `images`, `media`).
+- `app.sitemap("https://shop.example")` lists the pages with a plain path and no guard in `/sitemap.xml`.
+- `zones.load("America/Bogota")?.format(seconds, "HH:mm")` gives the time of a place from the zone files of the
+  system; `widgets.relative_time_in(then, now, "es")` says "hace 3 minutos".
+- `redisstore.sessions("127.0.0.1", 6379, password, ttl)` has the `save`, `load`, `touch` and `delete` of
+  `store.Sessions`: call them from `resume_session`, `save_session` and `end_session`.
+- `card.on_click("open", id)` makes any element send an event, `stop_propagation` keeps a part of it quiet, and
+  `field.on_any_key("key")` sends each key pressed.
+
 ## Static copy and command line
 
 `yarrow.export(app, directory)` writes each page with a plain path, no guard and no live updates as `index.html`
 under its path (and the missing page as `404.html`), without script and with forms that send nowhere: use it for pages that
 are only read.
-`yarrow.command(app, arguments)` serves (`serve PORT [ADDRESS]`), develops (`dev PORT [ADDRESS]`) or exports
+`yarrow.command(app, arguments)` starts a project (`new DIRECTORY [counter|form|database]`), serves (`serve PORT [ADDRESS]`), develops (`dev PORT [ADDRESS]`) or exports
 (`export DIRECTORY`) or writes the files of a deployment (`deploy DIRECTORY DOMAIN [PORT]`, see Deploying).
 
 ## The command line and reloading

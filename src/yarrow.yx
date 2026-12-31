@@ -15,6 +15,7 @@ import std.net
 import std.recover
 import std.text as strings
 import std.time
+import std.toml
 
 pub struct Event { kind: String, action: String, value: String, fields: List < (String, String) > }
 
@@ -220,6 +221,11 @@ pub trait State {
 
   /// Entries of `localStorage` as the state has them, written by the page script after each event.
   fn local_vars(view self) -> List<(String, String)> { return List<(String, String)>.new() }
+
+  /// As `local_vars`, in `sessionStorage`: the browser forgets them when the tab is closed. What it kept comes back
+  /// through `restore_local`, so the two kinds take different names. The state itself is still one for all the tabs
+  /// of a session.
+  fn session_vars(view self) -> List<(String, String)> { return List<(String, String)>.new() }
 
   /// Called once for a new session with what the page found in `localStorage` under the names of `local_vars`.
   /// Ok(true) keeps the changed state.
@@ -486,6 +492,11 @@ pub struct App<S> {
   /// run by `serve` before it accepts and after it stopped
   starts: List<Hook<S>>,
   stops: List<Hook<S>>,
+  /// where `serve` listens when neither its arguments nor the environment say; 0 for nowhere
+  port: Int,
+  host: String,
+  /// what `sitemap` made, for `export`
+  map_of_site: String,
   /// told what a panic in an event said; set, events run behind a boundary
   panicked: Option<shared fn(view S, view String)>,
   /// tags of `meta`, `link_tag` and `stylesheet`, already escaped
@@ -532,7 +543,7 @@ fn build<S>(routes: Pages<S>, start: Start<S>, secret: view String) -> Result<Ap
     max_streams: 32, stream_ms: 60000, images: String.new(), theme: theme_rules("light", "#3b5bdb"), largest: 1048576, styles: String.new(),
     folders: List<(String, String)>.new(), icon: String.new(), lang: String.from("en"),
     offline: String.from("Connection lost. Trying again..."), timers: List<Timer<S>>.new(),
-    starts: List<Hook<S>>.new(), stops: List<Hook<S>>.new(), panicked: None,
+    starts: List<Hook<S>>.new(), stops: List<Hook<S>>.new(), panicked: None, port: 0, host: String.new(), map_of_site: String.new(),
     extra_head: String.new(), scripts: List<String>.new(), sheets: false, media: false, browser_report: None,
     reports: Locked.new(List<Int>.new()),
   })
@@ -693,6 +704,85 @@ impl < S > App<S> {
 
   /// The largest event `serve` reads, uploads included (1 MiB by default; larger ones answer 413).
   fn max_upload(mut self, bytes: Int) { self.largest = bytes }
+
+  /// Settings from a TOML file, for what changes between machines. All are optional:
+  ///
+  /// `[server]` `host`, `port` (what `serve` takes without them), `secure_cookies`, `websocket`;
+  /// `[limits]` `sessions`, `streams`, `upload` (bytes), `live_ms`, `task_workers`, `task_steps`;
+  /// `[page]` `language`, `favicon`, `theme` ("light", "dark", "auto"), `accent`, `images`, `media`.
+  ///
+  /// Err when the file cannot be read, is not TOML, or its theme, accent or port is not accepted (nothing changes
+  /// then) or its language or icon is not. A key that is not one of these is not noticed. `YARROW_HOST` and `YARROW_PORT` still win over `[server]`.
+  fn configure(mut self, path: view String) -> Result<Bool, String> {
+    let text = match fs.read_to_string(path) {
+      Ok(found) => { move found }
+      Err(problem) => { return Err("cannot read {path}: {problem.message}") }
+    }
+    match toml.check(text) {
+      Ok(_) => {}
+      Err(problem) => { return Err("{path}: {problem}") }
+    }
+    let themed = toml.has(text, "page.theme") || toml.has(text, "page.accent")
+    let mode = toml.get_string_opt(text, "page.theme").unwrap_or(String.from("light"))
+    let accent = toml.get_string_opt(text, "page.accent").unwrap_or(String.from("#3b5bdb"))
+    if themed {
+      if !mode.eq("light") && !mode.eq("dark") && !mode.eq("auto") { return Err("{path}: page.theme is light, dark or auto") }
+      if !hex_colour(accent) { return Err("{path}: page.accent is a #rrggbb colour") }
+    }
+    let port = toml.get_int_opt(text, "server.port")
+    match port {
+      Some(n) => { if n < 1 || n > 65535 { return Err("{path}: server.port is not a port") } }
+      None => {}
+    }
+    match toml.get_string_opt(text, "page.language") {
+      Some(code) => { if !self.language(code) { return Err("{path}: page.language is not a language") } }
+      None => {}
+    }
+    match toml.get_string_opt(text, "page.favicon") {
+      Some(icon) => { if !self.favicon(icon) { return Err("{path}: page.favicon is a path of this site") } }
+      None => {}
+    }
+    if themed { let set = self.use_theme(mode, accent) }
+    match port { Some(n) => { self.port = n } None => {} }
+    match toml.get_string_opt(text, "server.host") { Some(host) => { self.host = move host } None => {} }
+    if toml.get_bool_opt(text, "server.secure_cookies").unwrap_or(false) { self.require_secure_cookies() }
+    if toml.get_bool_opt(text, "server.websocket").unwrap_or(false) { self.use_websocket() }
+    if toml.get_bool_opt(text, "page.images").unwrap_or(false) { self.allow_images() }
+    if toml.get_bool_opt(text, "page.media").unwrap_or(false) { self.allow_media() }
+    match toml.get_int_opt(text, "limits.sessions") { Some(n) => { self.limit_sessions(n) } None => {} }
+    match toml.get_int_opt(text, "limits.streams") { Some(n) => { self.limit_streams(n) } None => {} }
+    match toml.get_int_opt(text, "limits.upload") { Some(n) => { self.max_upload(n) } None => {} }
+    match toml.get_int_opt(text, "limits.live_ms") { Some(n) => { self.live_for(n) } None => {} }
+    match toml.get_int_opt(text, "limits.task_workers") { Some(n) => { self.use_task_workers(n) } None => {} }
+    match toml.get_int_opt(text, "limits.task_steps") { Some(n) => { self.limit_task_steps(n) } None => {} }
+    return Ok(true)
+  }
+
+  /// Serves `/sitemap.xml` with the address of each page that has a plain path and no guard, under `origin`
+  /// ("https://shop.example", without a slash at the end). Call it after the pages are added; `export` writes the
+  /// file too. False when `origin` is not such an address or the path is taken.
+  fn sitemap(mut self, origin: view String) -> Bool {
+    if !(origin.starts_with("https://") || origin.starts_with("http://")) || origin.ends_with("/") || !plain_text(origin, 500) { return false }
+    var out = String.from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    for i in 0..self.routes.entries.len() {
+      let page = self.routes.entries.at(i)
+      if page.path.contains(":") || page.path.contains("*") { continue }
+      match page.guard {
+        Open => {}
+        Checked(_) => { continue }
+      }
+      out.push_str("<url><loc>{strings.escape_html("{origin}{page.path}")}</loc></url>\n")
+    }
+    out.push_str("</urlset>\n")
+    for i in 0..self.routes.entries.len() {
+      if self.routes.entries.at(i).path.eq("/sitemap.xml") { return false }
+    }
+    for i in 0..self.apis.len() {
+      if self.apis.at(i).pattern.eq("/sitemap.xml") { return false }
+    }
+    self.map_of_site = move out
+    return true
+  }
 
   /// The way to publish to live pages from outside an event.
   fn hub(view self) -> Hub { return Hub { feeds: self.feeds.clone() } }
@@ -1348,12 +1438,18 @@ fn set_vars<S: State>(app: view App<S>, answer: mut server.Response, state: view
   }
 }
 
+// the names of both kinds, those of `sessionStorage` marked with `~`
 fn local_names<S: State>(state: view S) -> String {
   let vars = writable(state.local_vars())
   var out = String.new()
   for i in 0..vars.len() {
     if i > 0 { out.push_str(" ") }
     out.push_str(vars.at(i).0)
+  }
+  let tab = writable(state.session_vars())
+  for i in 0..tab.len() {
+    if !out.is_empty() { out.push_str(" ") }
+    out.push_str("~{tab.at(i).0}")
   }
   return move out
 }
@@ -1365,6 +1461,11 @@ fn set_local<S: State>(answer: mut server.Response, state: view S) {
   for i in 0..vars.len() {
     if i > 0 { out.push_str("&") }
     out.push_str("{vars.at(i).0}={vars.at(i).1}")
+  }
+  let tab = writable(state.session_vars())
+  for i in 0..tab.len() {
+    if !out.is_empty() { out.push_str("&") }
+    out.push_str("~{tab.at(i).0}={tab.at(i).1}")
   }
   if !out.is_empty() { server.add_header(answer, "X-Yarrow-Store", out) }
 }
@@ -1678,7 +1779,9 @@ fn claimed_change<S: Clone + State>(app: view App<S>, id: view String, page: vie
 
 // what `restore_local` is given: of the names of `local_vars`, those the page found
 fn found_stored<S: State>(state: view S, event: view Event) -> Params {
-  let declared = writable(state.local_vars())
+  var declared = writable(state.local_vars())
+  let tab = writable(state.session_vars())
+  for i in 0..tab.len() { declared.push((tab.at(i).0.clone(), tab.at(i).1.clone())) }
   var stored = Params { names: List<String>.new(), values: List<String>.new() }
   for i in 0..declared.len() {
     let name = declared.at(i).0.clone()
@@ -2249,6 +2352,9 @@ fn route<S: Clone + State>(app: view App<S>, req: view server.Request) -> server
     Some(answer) => { return move answer }
     None => {}
   }
+  if req.path.eq("/sitemap.xml") && !app.map_of_site.is_empty() && (req.method.eq("GET") || req.method.eq("HEAD")) {
+    return server.response(200, "application/xml; charset=utf-8", app.map_of_site)
+  }
   for i in 0..app.folders.len() {
     let prefix = "{app.folders.at(i).0}/"
     if !req.path.starts_with(prefix) { continue }
@@ -2451,6 +2557,16 @@ pub fn export<S: Clone + State>(app: view App<S>, directory: view String) -> Res
     Some(page) => { written.push(write_page(app, page, "/404", directory, "{directory}/404.html")?) }
     None => {}
   }
+  if !app.map_of_site.is_empty() {
+    match fs.create_dir_all(directory) {
+      Ok(_) => {}
+      Err(problem) => { return Err("cannot make {directory}: {problem.message}") }
+    }
+    match fs.write("{directory}/sitemap.xml", app.map_of_site) {
+      Ok(_) => { written.push("{directory}/sitemap.xml") }
+      Err(problem) => { return Err("cannot write {directory}/sitemap.xml: {problem.message}") }
+    }
+  }
   for i in 0..app.folders.len() {
     copy_folder(app.folders.at(i).1, "{directory}{app.folders.at(i).0}", written)?
   }
@@ -2476,16 +2592,18 @@ fn write_page<S: Clone + State>(app: view App<S>, page: view Page<S>, path: view
   }
 }
 
-/// The command line of a site, for `main`: `new DIRECTORY` (a small application to start from), `serve PORT [ADDRESS]`
+/// The command line of a site, for `main`: `new DIRECTORY [TEMPLATE]` (a small application to start from, see `scaffold.templates`), `serve PORT [ADDRESS]`
 /// (127.0.0.1 unless said; `serve` alone takes `YARROW_PORT` or `PORT`, when one is set, and `YARROW_HOST`), `dev PORT [ADDRESS]`
 /// (serves, and builds and restarts at each change of the sources, reloading the browser), `export DIRECTORY` and
 /// `deploy DIRECTORY DOMAIN [PORT]` (what a Linux server needs to run this program, see `deploy.write`). With
 /// `YARROW_SECURE_COOKIES=1` in the environment `serve` is as after `require_secure_cookies`.
 pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
-  let asked = env.get_or("YARROW_PORT", env.get_or("PORT", ""))
+  let configured = if site.port > 0 { "{site.port}" } else { String.new() }
+  let asked = env.get_or("YARROW_PORT", env.get_or("PORT", configured))
+  let listen_at = env.get_or("YARROW_HOST", if site.host.is_empty() { "127.0.0.1" } else { site.host.clone() })
   if args.len() == 1 && args.at(0).eq("serve") && !asked.is_empty() {
     var port = 0
-    let host = env.get_or("YARROW_HOST", "127.0.0.1")
+    let host = listen_at.clone()
     if asked.parse_int(port) && port > 0 && port <= 65535 && devserver.address(host, port).is_ok() {
       var served = move site
       if env.get_or("YARROW_SECURE_COOKIES", "").eq("1") { served.require_secure_cookies() }
@@ -2495,8 +2613,9 @@ pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
     print("not an address to listen on: {host}:{asked}")
     return 2
   }
-  if args.len() == 2 && args.at(0).eq("new") {
-    match scaffold.write(args.at(1)) {
+  if (args.len() == 2 || args.len() == 3) && args.at(0).eq("new") {
+    let template = if args.len() == 3 { args.at(2).clone() } else { String.from("counter") }
+    match scaffold.write_as(args.at(1), template) {
       Ok(files) => {
         for i in 0..files.len() { print(files.at(i)) }
         return 0
@@ -2553,7 +2672,7 @@ pub fn command<S: Clone + State>(site: App<S>, args: view List<String>) -> Int {
       }
     }
   }
-  print("usage: serve [PORT [ADDRESS]] | dev PORT [ADDRESS] | export DIRECTORY | deploy DIRECTORY DOMAIN [PORT] | new DIRECTORY")
+  print("usage: serve [PORT [ADDRESS]] | dev PORT [ADDRESS] | export DIRECTORY | deploy DIRECTORY DOMAIN [PORT] | new DIRECTORY [counter|form|database]")
   return 2
 }
 

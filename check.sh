@@ -11,6 +11,8 @@ bash tools/deploy_test.sh
 # the public API is what docs/API.txt says (regenerate with `bash tools/api.sh > docs/API.txt`)
 diff -u docs/API.txt <(bash tools/api.sh)
 yerux test src tests
+# the session store against a real server (skipped without redis-server or valkey-server)
+bash tools/redis_test.sh
 bash tools/check_docs.sh
 python3 -I tools/gen_client.py --check
 if command -v node >/dev/null; then node tests/morph.test.js; node tests/page.test.js; else echo "node not found: browser script tests skipped"; fi
