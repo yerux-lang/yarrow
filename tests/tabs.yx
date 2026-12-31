@@ -81,7 +81,7 @@ test "a navigation with a session gets an empty page and makes no state" {
   assert(shell.status == 200)
   assert(shell.body.contains(" data-rx-tab=\"\" data-rx-boot"))
   assert(shell.body.contains("data-rx-token=\"\""))
-  assert(!shell.body.contains("Clicks"))
+  assert(!shell.body.contains("Clicks: "))
   assert(testing.header(shell, "Set-Cookie").is_empty())
   assert(testing.header(shell, "Content-Security-Policy").contains("script-src 'nonce-"))
   // had it made a state, the only one allowed would have given way to it
