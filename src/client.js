@@ -296,6 +296,8 @@
   const known = new Map();
   const ticking = new Map();
   let mounts = 0;
+  // true from the moment a page is left until the next one is shown
+  let departing = false;
 
   function act(action, value) {
     send('click', action, value || '', null);
@@ -303,6 +305,8 @@
 
   // After the page changed: send what appeared or left, and start or stop the timers.
   function settled() {
+    // the answer to an earlier event must not bring back what is being left
+    if (departing) return;
     for (const action of lifecycle(known, Array.from(root.querySelectorAll('[data-rx-mount],[data-rx-unmount]')))) {
       // an action that makes its element again each time must not run for ever
       if (mounts++ < 100) act(action);
@@ -327,7 +331,9 @@
 
   // Before another page takes this one's place.
   function leaving() {
-    for (const action of lifecycle(known, [])) act(action);
+    departing = true;
+    // told to the page being left, even when the address has already changed (back and forward)
+    for (const action of lifecycle(known, [])) send('click', action, '', null, null, null, shown);
     for (const timer of ticking.values()) clearInterval(timer);
     ticking.clear();
     mounts = 0;
@@ -436,6 +442,7 @@
         root.replaceChildren(...next.childNodes);
         if (next.hasAttribute('data-rx-store')) root.setAttribute('data-rx-store', next.getAttribute('data-rx-store'));
         else root.removeAttribute('data-rx-store');
+        departing = false;
         listen();
         recall();
         settled();
@@ -505,7 +512,8 @@
   window.addEventListener('offline', () => offline.lost(0));
   window.addEventListener('online', () => offline.back());
 
-  function send(kind, action, value, form, extra, source_item) {
+  // `from` is the page a last event is for; what the server answers to it is not shown
+  function send(kind, action, value, form, extra, source_item, from) {
     const held = source_item && source_item.hasAttribute('data-rx-once') ? source_item : null;
     if (held) busy.add(held);
     const waits = held && held.hasAttribute('data-rx-loading') ? held : null;
@@ -517,7 +525,7 @@
     fields.set('__rx_action', action);
     fields.set('__rx_value', value);
     fields.set('__rx_token', root.dataset.rxToken);
-    const path = location.pathname + location.search;
+    const path = from || location.pathname + location.search;
     const locked = waits ? (waits.nodeName === 'FORM' ? Array.from(waits.querySelectorAll('button')) : [waits]).filter(b => !b.disabled) : [];
     for (const button of locked) {
       button.disabled = true;
@@ -533,7 +541,7 @@
     };
     pending = pending.then(async () => {
       // the visitor left the page the event came from
-      if (path !== location.pathname + location.search) { release(); return; }
+      if (!from && path !== location.pathname + location.search) { release(); return; }
       root.setAttribute('aria-busy', 'true');
       status.textContent = '';
       try {
@@ -551,6 +559,7 @@
           // a browser that refuses to keep it still shows the answer
           try { keepStore(store, window.localStorage); } catch (_) {}
         }
+        if (from) return;
         const next = response.headers.get('X-Yarrow-Location');
         const asked = commands(response.headers.get('X-Yarrow-Do') || '');
         if (next) {

@@ -681,7 +681,8 @@ impl < S > App<S> {
 
   /// `report` gets what the script of a page failed at (an error or a rejected promise): the address, the message
   /// and where. It is text any client can send, so treat it as a visitor's; it arrives cut to 2000 bytes, without
-  /// control characters and at most 60 times a minute, and a page sends at most 5.
+  /// control characters and at most 60 times a minute, and a page sends at most 5. A body over 8 KiB answers 413
+  /// (it is read first, up to `max_upload`).
   fn on_browser_error(mut self, report: shared fn(view String)) { self.browser_report = Some(move report) }
 
   fn use_styles(mut self, css: view String) -> Bool {
@@ -1379,12 +1380,33 @@ fn sources<S>(app: view App<S>) -> String {
   return "; img-src 'self'{images}; font-src 'self'; media-src 'self'{media}"
 }
 
+// the page script sends at most 2000 UTF-16 units, under 6 KiB
+const MAX_REPORT_BODY: Int = 8192
+
+// At most 2000 bytes, never cut inside a character, without control characters; of bytes that are not UTF-8 only
+// the ASCII ones are kept as they are.
+fn report_text(body: view String) -> String {
+  var end = body.len()
+  if end > 2000 {
+    end = 2000
+    while end > 0 && body.byte(end) >= 128 && body.byte(end) < 192 { end = end - 1 }
+  }
+  let valid = io.valid_utf8(body)
+  var text = String.new()
+  for i in 0..end {
+    let b = body.byte(i)
+    text.push_byte(if b < 32 || b == 127 { 32 } else if b >= 128 && !valid { 63 } else { b })
+  }
+  return move text
+}
+
 // the report of a browser that failed, if the application takes them
 fn browser_error<S>(app: view App<S>, req: view server.Request) -> server.Response {
   match app.browser_report {
     None => { return server.text(404, "no such page") }
     Some(report) => {
       if !server.same_origin(req) { return server.text(403, "cross-origin request refused") }
+      if req.body.len() > MAX_REPORT_BODY { return server.empty(413) }
       let now = now_ms()
       let taken = app.reports.with(|reports| {
         while reports.len() > 0 && now - reports.at(0) > 60000 { let old = reports.remove(0) }
@@ -1393,13 +1415,7 @@ fn browser_error<S>(app: view App<S>, req: view server.Request) -> server.Respon
         return true
       })
       if !taken { return server.empty(429) }
-      var text = String.new()
-      for i in 0..req.body.len() {
-        if text.len() >= 2000 { break }
-        let b = req.body.byte(i)
-        text.push_byte(if b < 32 || b == 127 { 32 } else { b })
-      }
-      report(text)
+      report(report_text(req.body))
       return server.empty(204)
     }
   }

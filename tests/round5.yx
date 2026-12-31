@@ -125,6 +125,27 @@ test "a browser's report arrives clean, only from this site" {
   assert(client.request(raw).unwrap().status == 429)
 }
 
+test "a long report is cut between characters and a huge one is refused" {
+  let client = server.test_client(site())
+  var body = String.from("x")
+  for i in 0..700 { body.push_str("é€") }
+  let raw = "POST /_yarrow/error HTTP/1.1\r\nHost: localhost\r\nContent-Length: {body.len()}\r\n\r\n{body}"
+  assert(client.request(raw).unwrap().status == 204)
+  let kept = fs.read_to_string("/tmp/yarrow-round5-report").unwrap()
+  assert(kept.len() > 1996 && kept.len() <= 2000 && body.starts_with(kept))
+  var huge = String.new()
+  for i in 0..8193 { huge.push_str("a") }
+  let big = "POST /_yarrow/error HTTP/1.1\r\nHost: localhost\r\nContent-Length: {huge.len()}\r\n\r\n{huge}"
+  assert(client.request(big).unwrap().status == 413)
+}
+
+test "a small value axis repeats no number" {
+  var labels = List<String>.new()
+  labels.push(String.from("a"))
+  let drawn = ui.render(charts.composed("c", labels, "b", numbers(1, 2, 3), "l", numbers(3, 2, 1)))
+  assert(drawn.split(">0</text>").len() == 2)
+}
+
 test "widgets draw what they say" {
   var rows = List<List<String>>.new()
   var row = List<String>.new()

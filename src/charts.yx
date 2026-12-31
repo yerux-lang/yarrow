@@ -83,10 +83,13 @@ fn named(labels: view List<String>, i: Int) -> String {
 
 // the grid lines and their values, from 0 to `top`, in the area x 34..314, y 10..150
 fn grid(out: mut ui.Node, top: Int) {
-  for k in 0..5 {
-    let y = 150 - k * 35
+  // no more steps than whole numbers, and each line at the height of its value
+  let steps = if top < 4 { top } else { 4 }
+  for k in 0..steps + 1 {
+    let value = top * k / steps
+    let y = 150 - height_of(value, top)
     out.append(line(34, y, 314, y))
-    out.append(words(30, y + 4, "end", "{top * k / 4}"))
+    out.append(words(30, y + 4, "end", "{value}"))
   }
 }
 
