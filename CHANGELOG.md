@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.9.0
+
 - Fixed: the program `new` writes passed its own name to `yarrow.command`, so `serve`, `dev` and the other commands
   only printed the usage.
 - `new DIRECTORY form` and `new DIRECTORY database`, besides the counter.

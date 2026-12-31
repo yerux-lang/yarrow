@@ -1,7 +1,7 @@
 // The files `new DIRECTORY` of `yarrow.command` writes: a small application to start from.
 import std.fs
 
-const VERSION: String = "v1.8.0"
+const VERSION: String = "v1.9.0"
 
 fn lines(of: view List<String>) -> String {
   var out = String.new()
