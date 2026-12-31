@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.10.0
+
 - `widgets.sheet`: typed cells, picked rows and only the rows in sight drawn. `ui.element` takes `select` and
   `option`.
 - More icons (`widgets.icon_names`) and `widgets.shaped_icon`.
