@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.7.0
+
 - Fixed: a panic in `update` (or `upload`, `then`, `renew`, `announce`, `progress`, `restore_local`) left the session
   table locked for good, and every later request failed. These now run outside every lock.
 - Fixed: a panic in a view, a state constructor or a job could end the whole process, through a compiler defect with
