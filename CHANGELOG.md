@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.11.0
+
 - `App.state_per_tab`: a state for each browser tab, with `limit_tabs`, `limit_tab_memory` and `State.footprint`
   (`server.state_per_tab`, `limits.tabs`, `limits.tab_memory` for `App.configure`). The default stays one state
   for each visitor.
