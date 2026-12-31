@@ -6,7 +6,7 @@ Reactive web interfaces in [Yerux](https://github.com/yerux-lang/yerux), in the 
 function from your state to a tree of components, rendered on the server. A small script in the page sends the
 events and puts the answer in place; live pages are pushed over server-sent events. You write no JavaScript.
 
-Current version: **1.7.0** ([changes](CHANGELOG.md)).
+Current version: **1.8.0** ([changes](CHANGELOG.md)).
 
 ## Install
 
@@ -20,7 +20,7 @@ Then depend on this repository from your `yerux.toml`:
 
 ```toml
 [dependencies]
-yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v1.7.0" }
+yarrow = { git = "https://github.com/yerux-lang/yarrow.git", tag = "v1.8.0" }
 ```
 
 ## Five minutes

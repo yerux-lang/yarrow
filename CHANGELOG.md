@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.8.0
+
 - Browser events: `Node.hotkey`, `on_mount`, `on_unmount`, `every`, `on_paste`, `throttle`, `prevent_default`,
   `pointer`, `loading`, `context_area`, `color_toggle`, `drop_area`. Uploads show their progress and can be given up.
 - Effects: `Toast`, `Alert`, `SetValue`, `Call`. An exhaustive `match` on `Effect` needs the four new arms.
